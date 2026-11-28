@@ -1,0 +1,67 @@
+name: بناء APK
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-apk
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: جيب الكود
+        uses: actions/checkout@v4
+
+      - name: جهّز Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: جهّز Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      # أول مرة بس: بيولّد ملفات الأندرويد وبيرفعها عالريبو
+      - name: ولّد ملفات الأندرويد (أول مرة)
+        run: |
+          if [ ! -d android ]; then
+            flutter create . --org app --project-name rasil --platforms android
+            sed -i 's/android:label="rasil"/android:label="رسيل"/' android/app/src/main/AndroidManifest.xml
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            git commit -m "ملفات الأندرويد الأساسية (تولّدت تلقائياً) [skip ci]"
+            git push
+          fi
+
+      - name: نزّل المكتبات
+        run: flutter pub get
+
+      - name: افحص الكود
+        run: flutter test
+
+      - name: ابني الـ APK
+        run: flutter build apk --release
+
+      - name: انشر الـ APK كإصدار تجريبي
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="dev-${{ github.run_number }}"
+          cp build/app/outputs/flutter-apk/app-release.apk "rasil-$TAG.apk"
+          gh release create "$TAG" "rasil-$TAG.apk" \
+            --prerelease \
+            --title "رَسيل نسخة تجريبية $TAG" \
+            --notes "نسخة تجريبية للتجربة بس. مبنية من الكود: ${{ github.sha }}"

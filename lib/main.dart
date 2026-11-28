@@ -12,13 +12,22 @@ void main() {
 /// عنوان سيرفر رَسيل (مو سر).
 const String kServerUrl = 'https://rasil-server.rasil-app.workers.dev';
 
-/// ألوان رَسيل المبدئية (رح تتغيّر لما نخلّص الهوية).
+/// ألوان هوية رَسيل.
 class RasilColors {
-  static const ink = Color(0xFF0E2A3B); // حبر ليلي
-  static const amber = Color(0xFFF2A541); // كهرماني دافي
-  static const paper = Color(0xFFF7F3EC); // ورق
+  static const night = Color(0xFF061633); // ليل (الخلفية)
+  static const deep = Color(0xFF0B2350); // كحلي غامق
+  static const blue = Color(0xFF2F7BFF); // أزرق رَسيل (الأساسي)
+  static const sky = Color(0xFF5AB0FF); // سماوي
+  static const gold = Color(0xFFF5A93B); // ذهبي (اللون المساعد)
+  static const text = Color(0xFFF2F5FF); // نص فاتح
+  static const muted = Color(0xFF9DB0D6); // نص ثانوي
   static const ok = Color(0xFF3DDC97); // أخضر: شغّال
   static const bad = Color(0xFFFF8A80); // أحمر فاتح: مشكلة
+
+  // أسماء قديمة، منخليها لحتى ما ينكسر شي
+  static const ink = night;
+  static const amber = gold;
+  static const paper = text;
 }
 
 class RasilApp extends StatelessWidget {
@@ -42,11 +51,13 @@ class RasilApp extends StatelessWidget {
       theme: ThemeData(
         useMaterial3: true,
         colorScheme: ColorScheme.fromSeed(
-          seedColor: RasilColors.ink,
-          primary: RasilColors.ink,
-          secondary: RasilColors.amber,
+          seedColor: RasilColors.blue,
+          brightness: Brightness.dark,
+          primary: RasilColors.blue,
+          secondary: RasilColors.gold,
+          surface: RasilColors.night,
         ),
-        scaffoldBackgroundColor: RasilColors.ink,
+        scaffoldBackgroundColor: RasilColors.night,
       ),
       home: SplashScreen(checkServer: checkServer),
     );
@@ -101,52 +112,54 @@ class _SplashScreenState extends State<SplashScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: SafeArea(
-        child: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 96,
-                height: 96,
-                decoration: BoxDecoration(
-                  color: RasilColors.amber,
-                  borderRadius: BorderRadius.circular(28),
+      body: Container(
+        width: double.infinity,
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [RasilColors.deep, RasilColors.night],
+          ),
+        ),
+        child: SafeArea(
+          child: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(36),
+                  child: Image.asset(
+                    'assets/brand/rasil-logo.png',
+                    width: 148,
+                    height: 148,
+                  ),
                 ),
-                child: const Icon(
-                  Icons.lock_outline_rounded,
-                  size: 48,
-                  color: RasilColors.ink,
+                const SizedBox(height: 28),
+                const Text(
+                  'رَسيل',
+                  style: TextStyle(
+                    fontSize: 48,
+                    fontWeight: FontWeight.w800,
+                    color: RasilColors.text,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 24),
-              const Text(
-                'رَسيل',
-                style: TextStyle(
-                  fontSize: 44,
-                  fontWeight: FontWeight.w800,
-                  color: RasilColors.paper,
+                const SizedBox(height: 8),
+                const Text(
+                  'رسائلك إلك وبس',
+                  style: TextStyle(fontSize: 18, color: RasilColors.muted),
                 ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'رسائلك إلك وبس',
-                style: TextStyle(
-                  fontSize: 18,
-                  color: RasilColors.paper.withValues(alpha: 0.75),
+                const SizedBox(height: 40),
+                _ServerStatus(state: _state, onRetry: _check),
+                const SizedBox(height: 16),
+                Text(
+                  'النسخة ٠.٠.٣ · قيد البناء',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: RasilColors.muted.withValues(alpha: 0.7),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 40),
-              _ServerStatus(state: _state, onRetry: _check),
-              const SizedBox(height: 16),
-              Text(
-                'النسخة ٠.٠.٢ · قيد البناء',
-                style: TextStyle(
-                  fontSize: 13,
-                  color: RasilColors.paper.withValues(alpha: 0.55),
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -163,7 +176,7 @@ class _ServerStatus extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final (Color color, String text) = switch (state) {
-      ServerState.checking => (RasilColors.amber, 'عم نتصل بالسيرفر...'),
+      ServerState.checking => (RasilColors.gold, 'عم نتصل بالسيرفر...'),
       ServerState.online => (RasilColors.ok, 'السيرفر شغّال'),
       ServerState.offline => (RasilColors.bad, 'ما في اتصال بالسيرفر'),
     };
@@ -187,7 +200,7 @@ class _ServerStatus extends StatelessWidget {
             onPressed: onRetry,
             child: const Text(
               'جرّب مرة تانية',
-              style: TextStyle(color: RasilColors.amber),
+              style: TextStyle(color: RasilColors.gold),
             ),
           ),
       ],

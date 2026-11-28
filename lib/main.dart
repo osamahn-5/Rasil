@@ -19,6 +19,7 @@ class RasilColors {
   static const blue = Color(0xFF2F7BFF); // أزرق رَسيل (الأساسي)
   static const sky = Color(0xFF5AB0FF); // سماوي
   static const gold = Color(0xFFF5A93B); // ذهبي (اللون المساعد)
+  static const white = Color(0xFFFFFFFF); // أبيض (للتصميم الفاتح)
   static const text = Color(0xFFF2F5FF); // نص فاتح
   static const muted = Color(0xFF9DB0D6); // نص ثانوي
   static const ok = Color(0xFF3DDC97); // أخضر: شغّال
@@ -50,6 +51,7 @@ class RasilApp extends StatelessWidget {
       ],
       theme: ThemeData(
         useMaterial3: true,
+        fontFamily: 'Tajawal',
         colorScheme: ColorScheme.fromSeed(
           seedColor: RasilColors.blue,
           brightness: Brightness.dark,
@@ -152,7 +154,7 @@ class _SplashScreenState extends State<SplashScreen> {
                 _ServerStatus(state: _state, onRetry: _check),
                 const SizedBox(height: 16),
                 Text(
-                  'النسخة ٠.٠.٣ · قيد البناء',
+                  'النسخة ٠.٠.٤ · قيد البناء',
                   style: TextStyle(
                     fontSize: 13,
                     color: RasilColors.muted.withValues(alpha: 0.7),

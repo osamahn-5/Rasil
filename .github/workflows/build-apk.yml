@@ -48,6 +48,23 @@ jobs:
             git push
           fi
 
+      # أول مرة بس: بينزّل خط تجوال (رخصة OFL) وبيرفعه عالريبو
+      - name: نزّل خط تجوال (أول مرة)
+        run: |
+          if [ ! -f assets/fonts/Tajawal-Regular.ttf ]; then
+            mkdir -p assets/fonts
+            BASE=https://raw.githubusercontent.com/google/fonts/main/ofl/tajawal
+            for f in Regular Medium Bold ExtraBold; do
+              curl -sfL -o "assets/fonts/Tajawal-$f.ttf" "$BASE/Tajawal-$f.ttf"
+            done
+            curl -sfL -o assets/fonts/OFL.txt "$BASE/OFL.txt"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add assets/fonts
+            git commit -m "خط تجوال (تنزّل تلقائياً) [skip ci]"
+            git push
+          fi
+
       - name: نزّل المكتبات
         run: flutter pub get
 

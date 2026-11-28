@@ -54,6 +54,26 @@ jobs:
       - name: افحص الكود
         run: flutter test
 
+      # مفتاح التوقيع من GitHub Secrets (إذا موجود)
+      - name: جهّز مفتاح التوقيع
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | tr -d ' \n\r' | base64 -d > android/app/upload.jks
+            {
+              echo "storeFile=upload.jks"
+              echo "storePassword=$KS_PASS"
+              echo "keyPassword=$KS_PASS"
+              echo "keyAlias=$KS_ALIAS"
+            } > android/key.properties
+            echo "✅ رح نوقّع بمفتاح رَسيل الثابت"
+          else
+            echo "⚠️ ما في مفتاح توقيع، رح نوقّع بمفتاح التجربة"
+          fi
+
       - name: ابني الـ APK
         run: flutter build apk --release --target-platform android-arm64
 

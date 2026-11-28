@@ -1,4 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- الاتصال بالإنترنت (لازم للسيرفر) -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <application
         android:label="رسيل"
         android:name="${applicationName}"

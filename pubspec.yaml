@@ -2,7 +2,7 @@ name: rasil
 description: "رَسيل: تطبيق مراسلة مشفّر من طرف لطرف."
 publish_to: 'none'
 
-version: 0.0.4+4
+version: 0.0.5+5
 
 environment:
   sdk: ^3.5.0
@@ -20,7 +20,7 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
-    - assets/brand/rasil-logo.png
+    - assets/brand/rasil-mark.png
   fonts:
     - family: Tajawal
       fonts:

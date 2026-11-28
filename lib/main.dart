@@ -128,15 +128,12 @@ class _SplashScreenState extends State<SplashScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(36),
-                  child: Image.asset(
-                    'assets/brand/rasil-logo.png',
-                    width: 148,
-                    height: 148,
-                  ),
+                Image.asset(
+                  'assets/brand/rasil-mark.png',
+                  width: 220,
+                  height: 220,
                 ),
-                const SizedBox(height: 28),
+                const SizedBox(height: 16),
                 const Text(
                   'رَسيل',
                   style: TextStyle(
@@ -154,7 +151,7 @@ class _SplashScreenState extends State<SplashScreen> {
                 _ServerStatus(state: _state, onRetry: _check),
                 const SizedBox(height: 16),
                 Text(
-                  'النسخة ٠.٠.٤ · قيد البناء',
+                  'النسخة ٠.٠.٥ · قيد البناء',
                   style: TextStyle(
                     fontSize: 13,
                     color: RasilColors.muted.withValues(alpha: 0.7),

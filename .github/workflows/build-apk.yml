@@ -1,10 +1,10 @@
 name: بناء APK
 
+# البناء ما بيصير مع كل تعديل.
+# بيصير بس: (١) يدوي من زر Run workflow، أو (٢) إذا رسالة الـ commit فيها [build]
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - '**.md'
   workflow_dispatch:
 
 permissions:
@@ -16,22 +16,24 @@ concurrency:
 
 jobs:
   build:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[build]')
     runs-on: ubuntu-latest
     steps:
       - name: جيب الكود
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: جهّز Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle   # بيحفظ ملفات Gradle بين البنايات
 
       - name: جهّز Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
-          cache: true
+          cache: true       # بيحفظ Flutter والمكتبات بين البنايات
 
       # أول مرة بس: بيولّد ملفات الأندرويد وبيرفعها عالريبو
       - name: ولّد ملفات الأندرويد (أول مرة)
@@ -53,7 +55,7 @@ jobs:
         run: flutter test
 
       - name: ابني الـ APK
-        run: flutter build apk --release
+        run: flutter build apk --release --target-platform android-arm64
 
       - name: انشر الـ APK كإصدار تجريبي
         env:

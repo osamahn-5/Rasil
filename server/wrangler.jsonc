@@ -1,0 +1,9 @@
+{
+  // إعدادات سيرفر رَسيل على كلاود فلير
+  "name": "rasil-server",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  // ما في سجلات للطلبات (أقل تسجيل ممكن)
+  "observability": { "enabled": false }
+}

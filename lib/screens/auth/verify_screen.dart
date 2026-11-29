@@ -163,8 +163,8 @@ class _VerifyScreenState extends State<VerifyScreen> {
           ),
         ),
         const SizedBox(height: 14),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
+        Wrap(
+          alignment: WrapAlignment.center,
           children: [
             Text('لم يصلك الرمز؟ ', style: t.bodyMedium?.copyWith(color: RasilPalette.navy)),
             if (_seconds > 0)

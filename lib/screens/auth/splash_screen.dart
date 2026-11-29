@@ -31,8 +31,11 @@ class SplashScreen extends StatelessWidget {
           children: [
             const _Bracket(),
             const SizedBox(width: 10),
-            Text('«تواصلٌ أسهل، وأقرب إليك»',
-                style: t.titleMedium?.copyWith(fontSize: 18)),
+            Flexible(
+              child: Text('«تواصلٌ أسهل، وأقرب إليك»',
+                  textAlign: TextAlign.center,
+                  style: t.titleMedium?.copyWith(fontSize: 18)),
+            ),
             const SizedBox(width: 10),
             const _Bracket(flip: true),
           ],

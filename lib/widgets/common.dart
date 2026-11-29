@@ -207,6 +207,7 @@ class SettingRow extends StatelessWidget {
     required this.title,
     this.trailing,
     this.onTap,
+    this.onLongPress,
     this.danger = false,
     this.chevron = false,
   });
@@ -215,6 +216,7 @@ class SettingRow extends StatelessWidget {
   final String title;
   final Widget? trailing;
   final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
   final bool danger;
   final bool chevron;
 
@@ -235,6 +237,7 @@ class SettingRow extends StatelessWidget {
           child: InkWell(
             borderRadius: BorderRadius.circular(20),
             onTap: onTap,
+            onLongPress: onLongPress,
             child: SizedBox(
               height: 58,
               child: Padding(

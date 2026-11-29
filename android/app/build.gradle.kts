@@ -22,8 +22,21 @@ android {
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
+        // libsignal مبني بـ Java 21 وبيحتاج desugaring
+        isCoreLibraryDesugaringEnabled = true
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
+    }
+
+    packaging {
+        resources {
+            // ملفات libsignal للكمبيوتر (ويندوز وماك)، ما إلها لزوم عالموبايل
+            excludes += setOf("libsignal_jni*.dylib", "signal_jni*.dll")
+        }
+        jniLibs {
+            // ملف libsignal للتجارب الداخلية فقط
+            excludes += setOf("**/libsignal_jni_testing.so")
+        }
     }
 
     defaultConfig {
@@ -58,10 +71,16 @@ android {
 
 kotlin {
     compilerOptions {
-        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21
     }
 }
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    // libsignal الرسمي من Signal (نفس يلي بيستعمله تطبيق سيغنال)
+    implementation("org.signal:libsignal-android:0.108.6")
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 }

@@ -33,7 +33,7 @@
 | التطبيق | Flutter |
 | بناء الـ APK | GitHub Actions |
 | السيرفر | كلاود فلير: Workers + Durable Objects + D1 + R2 + Realtime (STUN/TURN/SFU) |
-| التشفير | libsignal الرسمي (Rust) عبر flutter_rust_bridge. ممنوع نكتب تشفير بإيدنا |
+| التشفير | libsignal الرسمي من Signal (نسخة الأندرويد الجاهزة `org.signal:libsignal-android`، نفس قلب Rust)، موصول بفلاتر عبر MethodChannel. ممنوع نكتب تشفير بإيدنا |
 | الكود | مفتوح المصدر (رخصة libsignal هي AGPL-3.0) |
 | التسجيل | رقم الهاتف عبر بوت تيليغرام (مجاني)، والاحتياطي SMS من موبايل قديم بحدود صارمة |
 | الإشعارات | Firebase Cloud Messaging، إشعار فاضي بس |

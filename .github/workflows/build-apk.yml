@@ -22,11 +22,11 @@ jobs:
       - name: جيب الكود
         uses: actions/checkout@v5
 
-      - name: جهّز Java 17
+      - name: جهّز Java 21
         uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
           cache: gradle   # بيحفظ ملفات Gradle بين البنايات
 
       - name: جهّز Flutter
@@ -100,7 +100,9 @@ jobs:
         run: |
           TAG="dev-${{ github.run_number }}"
           cp build/app/outputs/flutter-apk/app-release.apk "rasil-$TAG.apk"
+          SIZE=$(du -m "rasil-$TAG.apk" | cut -f1)
+          echo "📦 حجم التطبيق: ${SIZE} ميغا"
           gh release create "$TAG" "rasil-$TAG.apk" \
             --prerelease \
             --title "رَسيل نسخة تجريبية $TAG" \
-            --notes "نسخة تجريبية للتجربة بس. مبنية من الكود: ${{ github.sha }}"
+            --notes "نسخة تجريبية للتجربة بس. الحجم: ${SIZE} ميغا. مبنية من الكود: ${{ github.sha }}"

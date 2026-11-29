@@ -5,6 +5,7 @@ import '../../theme/rasil_palette.dart';
 import '../../theme/rasil_widgets.dart';
 import '../../widgets/common.dart';
 import '../auth/splash_screen.dart';
+import 'crypto_check_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -118,6 +119,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   title: 'عن رَسيل',
                   chevron: true,
                   onTap: () => soon('رَسيل — نسخة تجريبية'),
+                  // مخفي: ضغطة مطوّلة بتفتح «فحص التشفير»
+                  onLongPress: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(builder: (_) => const CryptoCheckScreen()),
+                  ),
                 ),
                 SettingRow(
                   icon: Icons.logout_rounded,

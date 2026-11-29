@@ -2,6 +2,12 @@ allprojects {
     repositories {
         google()
         mavenCentral()
+        // مكتبات Signal الرسمية (libsignal)
+        maven {
+            name = "SignalBuildArtifacts"
+            url = uri("https://build-artifacts.signal.org/libraries/maven/")
+            content { includeGroup("org.signal") }
+        }
     }
 }
 

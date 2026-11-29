@@ -21,6 +21,7 @@ flutter:
   uses-material-design: true
   assets:
     - assets/brand/rasil-mark.png
+    - assets/images/
   fonts:
     - family: Tajawal
       fonts:

@@ -141,7 +141,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
         ),
         const SizedBox(height: 12),
         Text(
-          'التحقق عبر تيليغرام متاح لجميع الدول، أما التحقق بالرسالة النصية فمتاح حالياً لأرقام سوريا (\u200E+963) فقط.',
+          'التحقق عبر تيليغرام متاح لجميع الدول، أما التحقق بالرسالة النصية فمتاح حالياً لأرقام سوريا (\u2066+963\u2069) فقط.',
           style: t.bodyMedium?.copyWith(color: RasilPalette.navy),
         ),
         const Spacer(),

@@ -1,0 +1,33 @@
+name: صور الشاشات
+
+# صور للمراجعة بس. بتشتغل إذا رسالة الـ commit فيها [shots]
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  shots:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[shots]')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: صوّر الشاشات
+        run: flutter test test_shots --update-goldens
+      - name: ارفع الصور على فرع shots
+        run: |
+          mkdir -p /tmp/out && cp test_shots/goldens/*.png /tmp/out/
+          cd /tmp/out
+          git init -q -b shots
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A && git commit -qm "screens ${{ github.sha }}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" shots

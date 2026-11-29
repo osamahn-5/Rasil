@@ -2,10 +2,22 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../data/session.dart';
+import '../../theme/rasil_palette.dart';
 import '../../theme/rasil_widgets.dart';
-import '../../widgets/design_screen.dart';
-import 'splash_screen.dart';
+import '../../widgets/common.dart';
+import 'auth_layout.dart';
 import 'verify_screen.dart';
+
+const List<(String, String)> _countries = [
+  ('سوريا', '+963'),
+  ('تركيا', '+90'),
+  ('الأردن', '+962'),
+  ('لبنان', '+961'),
+  ('العراق', '+964'),
+  ('السعودية', '+966'),
+  ('الإمارات', '+971'),
+  ('ألمانيا', '+49'),
+];
 
 class RegisterScreen extends StatefulWidget {
   const RegisterScreen({super.key});
@@ -16,11 +28,39 @@ class RegisterScreen extends StatefulWidget {
 
 class _RegisterScreenState extends State<RegisterScreen> {
   final _phone = TextEditingController();
+  String _code = '+963';
 
   @override
   void dispose() {
     _phone.dispose();
     super.dispose();
+  }
+
+  Future<void> _pickCountry() async {
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: RasilPalette.creamTop,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          children: [
+            for (final c in _countries)
+              ListTile(
+                title: Text(c.$1, style: Theme.of(ctx).textTheme.titleMedium),
+                trailing: Text(c.$2,
+                    textDirection: TextDirection.ltr,
+                    style: Theme.of(ctx).textTheme.bodyLarge),
+                onTap: () => Navigator.of(ctx).pop(c.$2),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (picked != null) setState(() => _code = picked);
   }
 
   void _next() {
@@ -29,7 +69,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
       showRasilSnack(context, 'أدخل رقم هاتفك');
       return;
     }
-    AppSession.countryCode = '+963';
+    AppSession.countryCode = _code;
     AppSession.phone = _phone.text.trim();
     Navigator.of(context).push(
       MaterialPageRoute<void>(builder: (_) => const VerifyScreen()),
@@ -38,46 +78,76 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return DesignScreen(
-      asset: 'assets/screens/register.jpg',
-      size: const Size(953, 2072),
-      darkIcons: false,
-      background: const Color(0xFF1D3C7C),
-      onSkip: () => goHome(context),
-      placed: [
-        hot(box(805, 120, 910, 225), () => Navigator.of(context).maybePop(),
-            radius: 60),
-        hot(box(124, 1010, 305, 1143),
-            () => showRasilSnack(context, 'الدول الأخرى قريباً'),
-            radius: 60),
-        Placed(box(380, 1010, 890, 1143), (context, s) {
-          return TextField(
-            controller: _phone,
-            keyboardType: TextInputType.phone,
-            textDirection: TextDirection.ltr,
-            textAlign: TextAlign.left,
-            inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9 ]'))],
-            style: TextStyle(
-              fontSize: 46 * s,
-              fontWeight: FontWeight.w500,
-              color: const Color(0xFF0B2350),
-            ),
-            decoration: InputDecoration(
-              hintText: '9XX XXX XXX',
-              hintStyle: TextStyle(
-                fontSize: 46 * s,
-                color: const Color(0xFF0B2350).withValues(alpha: 0.55),
+    final t = Theme.of(context).textTheme;
+    return AuthLayout(
+      children: [
+        const SizedBox(height: 6),
+        Center(
+          child: Image.asset('assets/brand/rasil-mark.png',
+              width: 104, height: 104, filterQuality: FilterQuality.medium),
+        ),
+        const Center(child: Wordmark(size: 40)),
+        const SizedBox(height: 14),
+        const AuthTitle(
+          'أهلاً بك',
+          'أدخل رقم هاتفك لنرسل إليك رمز التحقق عبر تيليغرام.',
+        ),
+        const SizedBox(height: 26),
+        Text('رقم الهاتف', style: t.titleSmall),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _phone,
+                keyboardType: TextInputType.phone,
+                textDirection: TextDirection.ltr,
+                textAlign: TextAlign.left,
+                inputFormatters: [
+                  FilteringTextInputFormatter.allow(RegExp(r'[0-9 ]')),
+                ],
+                style: t.bodyLarge?.copyWith(fontSize: 18),
+                decoration: authFieldDecoration(context, '9XX XXX XXX'),
+                onSubmitted: (_) => _next(),
               ),
-              border: InputBorder.none,
-              enabledBorder: InputBorder.none,
-              focusedBorder: InputBorder.none,
-              filled: false,
-              isDense: true,
-              contentPadding: EdgeInsets.symmetric(vertical: 40 * s),
             ),
-          );
-        }),
-        hot(box(110, 1679, 869, 1845), _next, radius: 80),
+            const SizedBox(width: 10),
+            Material(
+              color: const Color(0xD9FBF3E6),
+              shape: const StadiumBorder(
+                side: BorderSide(color: Color(0xB3FFFFFF), width: 1.2),
+              ),
+              child: InkWell(
+                customBorder: const StadiumBorder(),
+                onTap: _pickCountry,
+                child: SizedBox(
+                  height: 54,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    child: Row(
+                      textDirection: TextDirection.ltr,
+                      children: [
+                        Text(_code, style: t.titleMedium),
+                        const SizedBox(width: 2),
+                        const Icon(Icons.keyboard_arrow_down_rounded,
+                            color: RasilPalette.navy, size: 20),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Text(
+          'التحقق عبر تيليغرام متاح لجميع الدول، أما التحقق بالرسالة النصية فمتاح حالياً لأرقام سوريا (963+) فقط.',
+          style: t.bodyMedium?.copyWith(color: RasilPalette.navy),
+        ),
+        const Spacer(),
+        const SizedBox(height: 20),
+        RasilButton(label: 'متابعة', onPressed: _next),
+        const LockNote('عدد المحاولات محدود حفاظاً على الخدمة.'),
       ],
     );
   }

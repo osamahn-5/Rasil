@@ -1,9 +1,11 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../../data/session.dart';
+import '../../theme/rasil_palette.dart';
 import '../../theme/rasil_widgets.dart';
-import '../../widgets/design_screen.dart';
-import 'splash_screen.dart';
+import 'auth_layout.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -33,45 +35,99 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return DesignScreen(
-      asset: 'assets/screens/profile.jpg',
-      size: const Size(1001, 2181),
-      darkIcons: false,
-      background: const Color(0xFF1D3C7C),
-      onSkip: () => goHome(context),
-      placed: [
-        hot(box(840, 95, 955, 190), () => Navigator.of(context).maybePop(),
-            radius: 60),
-        hot(box(274, 583, 726, 1036),
-            () => showRasilSnack(context, 'اختيار الصورة قريباً'),
-            radius: 220),
-        Placed(box(80, 1180, 920, 1305), (context, s) {
-          return TextField(
-            controller: _name,
-            textInputAction: TextInputAction.done,
-            onSubmitted: (_) => _done(),
-            style: TextStyle(
-              fontSize: 48 * s,
-              fontWeight: FontWeight.w500,
-              color: const Color(0xFF0B2350),
-            ),
-            decoration: InputDecoration(
-              hintText: 'اكتب اسمك',
-              hintStyle: TextStyle(
-                fontSize: 48 * s,
-                color: const Color(0xFF6B6A78).withValues(alpha: 0.7),
+    final t = Theme.of(context).textTheme;
+    return AuthLayout(
+      children: [
+        const SizedBox(height: 18),
+        const AuthTitle(
+          'أنشئ ملفك الشخصي',
+          'أضف اسمك وصورتك ليتعرّف عليك أصدقاؤك.',
+        ),
+        const SizedBox(height: 26),
+        Center(
+          child: GestureDetector(
+            onTap: () => showRasilSnack(context, 'اختيار الصورة قريباً'),
+            child: SizedBox(
+              width: 170,
+              height: 170,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  const CustomPaint(size: Size(170, 170), painter: _DashedRing()),
+                  Container(
+                    width: 142,
+                    height: 142,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: Colors.white.withValues(alpha: 0.55),
+                      border: Border.all(color: Colors.white.withValues(alpha: 0.9)),
+                      boxShadow: const [
+                        BoxShadow(color: Color(0x40FFFFFF), blurRadius: 24),
+                      ],
+                    ),
+                    child: const Icon(Icons.photo_camera_outlined,
+                        size: 46, color: Color(0xFFB07A2C)),
+                  ),
+                  PositionedDirectional(
+                    bottom: 22,
+                    end: 14,
+                    child: Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: RasilPalette.blueGradient,
+                        border: Border.all(color: Colors.white, width: 2),
+                        boxShadow: RasilPalette.blueGlow,
+                      ),
+                      child: const Icon(Icons.add_rounded, color: Colors.white, size: 24),
+                    ),
+                  ),
+                ],
               ),
-              border: InputBorder.none,
-              enabledBorder: InputBorder.none,
-              focusedBorder: InputBorder.none,
-              filled: false,
-              isDense: true,
-              contentPadding: EdgeInsets.symmetric(vertical: 40 * s),
             ),
-          );
-        }),
-        hot(box(114, 1798, 886, 1957), _done, radius: 80),
+          ),
+        ),
+        const SizedBox(height: 26),
+        Text('الاسم', style: t.titleSmall),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _name,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (_) => _done(),
+          style: t.bodyLarge?.copyWith(fontSize: 18),
+          decoration: authFieldDecoration(context, 'اكتب اسمك'),
+        ),
+        const SizedBox(height: 8),
+        Text('يظهر هذا الاسم لجهات اتصالك.',
+            style: t.bodyMedium?.copyWith(color: RasilPalette.navy)),
+        const Spacer(),
+        const SizedBox(height: 20),
+        RasilButton(label: 'ابدأ', onPressed: _done),
+        const LockNote('رسائلك مشفّرة ولا يراها أحد غيرك.'),
       ],
     );
   }
+}
+
+class _DashedRing extends CustomPainter {
+  const _DashedRing();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final p = Paint()
+      ..color = const Color(0xFFC9974A)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.4;
+    final r = size.width / 2 - 1;
+    final c = size.center(Offset.zero);
+    const n = 60;
+    for (var i = 0; i < n; i++) {
+      final a = i * 2 * math.pi / n;
+      canvas.drawArc(Rect.fromCircle(center: c, radius: r), a, math.pi / n, false, p);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }

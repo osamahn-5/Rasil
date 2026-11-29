@@ -1,81 +1,86 @@
 import 'package:flutter/material.dart';
 
 import '../theme/rasil_palette.dart';
-import '../theme/rasil_widgets.dart';
 
-enum AvatarRing { white, gold, none }
-
-/// الصورة الشخصية الدائرية. بدون صورة = دائرة ذهبية بأيقونة.
+/// الصورة الشخصية: حلقة ذهبية رفيعة + فراغ أبيض، مثل التصاميم.
 class Avatar extends StatelessWidget {
   const Avatar({
     super.key,
     this.asset,
     required this.size,
-    this.ring = AvatarRing.white,
     this.online = false,
-    this.icon = Icons.work_rounded,
+    this.icon,
+    this.letter,
   });
 
   final String? asset;
   final double size;
-  final AvatarRing ring;
   final bool online;
-  final IconData icon;
+  final IconData? icon;
+  final String? letter;
 
   @override
   Widget build(BuildContext context) {
-    final double ringWidth = switch (ring) {
-      AvatarRing.white => 3,
-      AvatarRing.gold => 2.5,
-      AvatarRing.none => 0,
-    };
-    final Color ringColor =
-        ring == AvatarRing.gold ? RasilPalette.gold : Colors.white;
-    final inner = size - ringWidth * 2;
-
-    final Widget face = asset != null
-        ? Image.asset(asset!, width: inner, height: inner, fit: BoxFit.cover)
-        : Container(
-            width: inner,
-            height: inner,
-            decoration: const BoxDecoration(
-              gradient: RasilPalette.goldGradient,
+    final ring = size >= 90 ? 3.0 : 2.0;
+    final gap = size >= 90 ? 3.0 : 2.0;
+    Widget face;
+    if (asset != null) {
+      face = Image.asset(asset!, fit: BoxFit.cover, filterQuality: FilterQuality.medium);
+    } else if (letter != null) {
+      face = DecoratedBox(
+        decoration: const BoxDecoration(gradient: RasilPalette.blueGradient),
+        child: Center(
+          child: Text(
+            letter!,
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: size * 0.42,
+              fontWeight: FontWeight.w800,
+              height: 1.1,
             ),
-            child: Icon(icon, color: const Color(0xFF5A3A00), size: size * 0.46),
-          );
-
-    final avatar = Container(
+          ),
+        ),
+      );
+    } else {
+      face = DecoratedBox(
+        decoration: const BoxDecoration(gradient: RasilPalette.goldGradient),
+        child: Icon(icon ?? Icons.work_rounded,
+            color: const Color(0xFF6A4300), size: size * 0.44),
+      );
+    }
+    final circle = Container(
       width: size,
       height: size,
-      decoration: BoxDecoration(
+      padding: EdgeInsets.all(ring),
+      decoration: const BoxDecoration(
         shape: BoxShape.circle,
-        color: Colors.white,
-        border: ring == AvatarRing.none
-            ? null
-            : Border.all(color: ringColor, width: ringWidth),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x385A4628),
-            blurRadius: 14,
-            offset: Offset(0, 4),
-          ),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFFF3D08A), Color(0xFFB98538), Color(0xFFF0C978)],
+        ),
+        boxShadow: [
+          BoxShadow(color: Color(0x2E5A4628), blurRadius: 10, offset: Offset(0, 3)),
         ],
       ),
-      child: ClipOval(child: face),
+      child: Container(
+        padding: EdgeInsets.all(gap),
+        decoration: const BoxDecoration(shape: BoxShape.circle, color: Colors.white),
+        child: ClipOval(child: SizedBox.expand(child: face)),
+      ),
     );
-
-    if (!online) return avatar;
-    final dot = size * 0.26;
+    if (!online) return circle;
+    final dot = size * 0.24;
     return SizedBox(
       width: size,
       height: size,
       child: Stack(
         clipBehavior: Clip.none,
         children: [
-          avatar,
-          Positioned(
-            bottom: size * 0.02,
-            right: size * 0.02,
+          circle,
+          PositionedDirectional(
+            bottom: 0,
+            end: 0,
             child: Container(
               width: dot,
               height: dot,
@@ -92,49 +97,55 @@ class Avatar extends StatelessWidget {
   }
 }
 
-/// شعار رَسيل: الطير + الاسم.
-class WordmarkLogo extends StatelessWidget {
-  const WordmarkLogo({super.key, this.markSize = 62, this.wordWidth = 112});
+/// كلمة «رَسيل» بخط تجوال (واضحة بأي حجم).
+class Wordmark extends StatelessWidget {
+  const Wordmark({super.key, this.size = 28});
 
-  final double markSize;
-  final double wordWidth;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return ShaderMask(
+      shaderCallback: (r) => const LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [Color(0xFF1C3F86), Color(0xFF0B2350)],
+      ).createShader(r),
+      child: Text(
+        'رَسيل',
+        style: TextStyle(
+          fontSize: size,
+          fontWeight: FontWeight.w800,
+          color: Colors.white,
+          height: 1.15,
+        ),
+      ),
+    );
+  }
+}
+
+/// الطير + الكلمة جنب بعض (رأس الدردشات).
+class LogoRow extends StatelessWidget {
+  const LogoRow({super.key, this.mark = 42, this.text = 28});
+
+  final double mark;
+  final double text;
 
   @override
   Widget build(BuildContext context) {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Image.asset(
-          'assets/brand/rasil-mark.png',
-          width: markSize,
-          height: markSize,
-          fit: BoxFit.contain,
-        ),
-        const SizedBox(width: 4),
-        Image.asset('assets/images/wordmark.png', width: wordWidth),
+        Image.asset('assets/brand/rasil-mark.png',
+            width: mark, height: mark, filterQuality: FilterQuality.medium),
+        const SizedBox(width: 6),
+        Wordmark(size: text),
       ],
     );
   }
 }
 
-/// زر الرجوع الزجاجي (السهم باتجاه اليمين لأن التطبيق من اليمين لليسار).
-class BackCircle extends StatelessWidget {
-  const BackCircle({super.key, this.glassOnDark = false});
-
-  final bool glassOnDark;
-
-  @override
-  Widget build(BuildContext context) {
-    return RoundIconButton(
-      icon: Icons.chevron_right_rounded,
-      glassOnDark: glassOnDark,
-      tooltip: 'رجوع',
-      onTap: () => Navigator.of(context).maybePop(),
-    );
-  }
-}
-
-/// عنوان قسم باللون الذهبي (مثل: جهات الاتصال على رَسيل).
+/// عنوان قسم ذهبي.
 class GoldSectionTitle extends StatelessWidget {
   const GoldSectionTitle(this.text, {super.key});
 
@@ -142,39 +153,121 @@ class GoldSectionTitle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Text(
-      text,
-      style: Theme.of(context).textTheme.titleMedium?.copyWith(
-            color: const Color(0xFFB8741A),
-          ),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 18, 4, 10),
+      child: Text(
+        text,
+        style: Theme.of(context)
+            .textTheme
+            .titleSmall
+            ?.copyWith(color: const Color(0xFFAE7426)),
+      ),
     );
   }
 }
 
-/// مفتاح التشغيل بشكل رَسيل.
-class RasilSwitch extends StatelessWidget {
-  const RasilSwitch({super.key, required this.value, required this.onChanged});
+/// شارة رقم صغيرة.
+class CountBadge extends StatelessWidget {
+  const CountBadge(this.count, {super.key, this.gold = false});
 
-  final bool value;
-  final ValueChanged<bool> onChanged;
+  final int count;
+  final bool gold;
 
   @override
   Widget build(BuildContext context) {
-    return Switch(
-      value: value,
-      onChanged: onChanged,
-      thumbColor: const WidgetStatePropertyAll(Colors.white),
-      trackColor: WidgetStateProperty.resolveWith(
-        (states) => states.contains(WidgetState.selected)
-            ? RasilPalette.blueDeep
-            : const Color(0xFFD8D2C8),
+    return Container(
+      constraints: const BoxConstraints(minWidth: 22),
+      height: 22,
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(11),
+        gradient: gold
+            ? const LinearGradient(colors: [Color(0xFFE0A85A), Color(0xFFC9853A)])
+            : RasilPalette.blueGradient,
       ),
-      trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
+      child: Text(
+        '$count',
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: 12,
+          fontWeight: FontWeight.w700,
+          height: 1.2,
+        ),
+      ),
     );
   }
 }
 
-/// شريط التنقل العائم السفلي: إرسال جديد / الدردشات / المكالمات (من اليمين لليسار).
+/// صف داخل بطاقة: أيقونة + عنوان + نهاية (سهم/مفتاح/نص).
+class SettingRow extends StatelessWidget {
+  const SettingRow({
+    super.key,
+    required this.icon,
+    required this.title,
+    this.trailing,
+    this.onTap,
+    this.danger = false,
+    this.chevron = false,
+  });
+
+  final IconData icon;
+  final String title;
+  final Widget? trailing;
+  final VoidCallback? onTap;
+  final bool danger;
+  final bool chevron;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = danger ? const Color(0xFFA9443D) : RasilPalette.navy;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: RasilPalette.cardFill,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: RasilPalette.cardBorder),
+          boxShadow: RasilPalette.softShadow,
+        ),
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(20),
+            onTap: onTap,
+            child: SizedBox(
+              height: 58,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Row(
+                  children: [
+                    Icon(icon, color: color, size: 22),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Text(
+                        title,
+                        style: Theme.of(context)
+                            .textTheme
+                            .titleMedium
+                            ?.copyWith(color: color),
+                      ),
+                    ),
+                    if (trailing != null) trailing!,
+                    if (chevron)
+                      const Icon(Icons.chevron_right_rounded,
+                          color: RasilPalette.navy, size: 24),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// الشريط السفلي الثابت: إرسال جديد / الدردشات / المكالمات (من اليمين لليسار).
 class FloatingNavBar extends StatelessWidget {
   const FloatingNavBar({super.key, required this.index, required this.onChanged});
 
@@ -182,24 +275,28 @@ class FloatingNavBar extends StatelessWidget {
   final ValueChanged<int> onChanged;
 
   static const _items = [
-    ('إرسال جديد', 'assets/images/nav_new.png'),
-    ('الدردشات', 'assets/images/nav_chats.png'),
-    ('المكالمات', 'assets/images/nav_calls.png'),
+    ('إرسال جديد', Icons.history_edu_rounded),
+    ('الدردشات', Icons.forum_outlined),
+    ('المكالمات', Icons.phone_in_talk_outlined),
   ];
 
   @override
   Widget build(BuildContext context) {
+    final label = Theme.of(context).textTheme.labelSmall;
     return SafeArea(
-      minimum: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+      top: false,
+      minimum: const EdgeInsets.fromLTRB(24, 0, 24, 10),
       child: Container(
-        height: 84,
+        height: 62,
+        padding: const EdgeInsets.all(5),
         decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.92),
-          borderRadius: BorderRadius.circular(39),
+          color: Colors.white.withValues(alpha: 0.94),
+          borderRadius: BorderRadius.circular(31),
           border: Border.all(color: RasilPalette.cardBorder),
-          boxShadow: RasilPalette.softShadow,
+          boxShadow: const [
+            BoxShadow(color: Color(0x26785A32), blurRadius: 24, offset: Offset(0, 8)),
+          ],
         ),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
         child: Row(
           children: [
             for (var i = 0; i < _items.length; i++)
@@ -210,21 +307,30 @@ class FloatingNavBar extends StatelessWidget {
                   child: AnimatedContainer(
                     duration: const Duration(milliseconds: 180),
                     decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(30),
+                      borderRadius: BorderRadius.circular(26),
                       color: i == index
-                          ? RasilPalette.gold.withValues(alpha: 0.16)
+                          ? const Color(0xFFF6E6CC)
                           : Colors.transparent,
                     ),
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Image.asset(_items[i].$2, height: 26),
+                        Icon(
+                          _items[i].$2,
+                          size: 22,
+                          color: i == index
+                              ? RasilPalette.blueDeep
+                              : RasilPalette.navy,
+                        ),
                         const SizedBox(height: 2),
                         Text(
                           _items[i].$1,
-                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                color: RasilPalette.navy,
-                              ),
+                          style: label?.copyWith(
+                            color: i == index
+                                ? RasilPalette.blueDeep
+                                : RasilPalette.navy,
+                            height: 1.2,
+                          ),
                         ),
                       ],
                     ),

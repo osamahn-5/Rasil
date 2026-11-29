@@ -1,3 +1,5 @@
+import 'package:flutter/widgets.dart';
+
 /// بيانات تجريبية بس لعرض التصميم. بتنشال لما نربط السيرفر.
 const String kImg = 'assets/images';
 const String kAvAbu = '$kImg/av_abukhaled.png';
@@ -6,6 +8,7 @@ const String kAvFriends = '$kImg/av_friends.png';
 const String kAvMother = '$kImg/av_mother.png';
 const String kAvOmar = '$kImg/av_omar.png';
 const String kAvSara = '$kImg/av_sara.png';
+const String kAvOmarBig = '$kImg/av_omar_big.png';
 
 class Person {
   const Person({
@@ -14,7 +17,10 @@ class Person {
     this.avatar,
     this.online = false,
     this.phone = '+963 9XX XXX XXX',
+    this.bigAvatar,
   });
+
+  final String? bigAvatar;
 
   final String name;
   final String status;
@@ -27,6 +33,7 @@ const Person kOmar = Person(
   name: 'عمر',
   status: 'متصل الآن',
   avatar: kAvOmar,
+  bigAvatar: kAvOmarBig,
   online: true,
 );
 
@@ -225,4 +232,21 @@ const List<MessageRequest> kRequests = [
     text: 'مرحباً، أخبرني أبو خالد عنك.',
     avatar: kAvFriends,
   ),
+];
+
+class Story {
+  const Story(this.label, {this.person, this.icon});
+
+  final String label;
+  final Person? person;
+  final IconData? icon;
+}
+
+const List<Story> kStories = [
+  Story('العمل', icon: Icons.work_rounded),
+  Story('العائلة', person: Person(name: 'العائلة', status: '', avatar: kAvFamily, online: true)),
+  Story('خالد', person: Person(name: 'أبو خالد', status: 'متصل الآن', avatar: kAvAbu, online: true)),
+  Story('سارة', person: Person(name: 'سارة', status: 'متصل الآن', avatar: kAvSara, online: true)),
+  Story('أمي', person: Person(name: 'أمي', status: 'متصل الآن', avatar: kAvMother, online: true)),
+  Story('إضافة'),
 ];

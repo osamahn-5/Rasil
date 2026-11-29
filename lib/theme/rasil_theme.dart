@@ -33,16 +33,18 @@ abstract final class RasilTheme {
           displayColor: RasilPalette.navy,
         )
         .copyWith(
-          headlineMedium: _s(28, w800),
-          titleLarge: _s(24, w800),
-          titleMedium: _s(18, w800),
-          titleSmall: _s(16, w700),
-          bodyLarge: _s(17, w400),
-          bodyMedium: _s(15, w400),
-          bodySmall: _s(13, w400, RasilPalette.textSecondary),
-          labelLarge: _s(19, w800),
-          labelMedium: _s(14, w700),
-          labelSmall: _s(12, w700),
+          // سلّم الخطوط الموحّد لكل التطبيق:
+          headlineLarge: _s(28, w800), // عناوين شاشات الدخول
+          headlineMedium: _s(24, w800), // عنوان أي شاشة
+          titleLarge: _s(20, w800), // اسم كبير (صفحة جهة الاتصال)
+          titleMedium: _s(16, w700), // عنوان عنصر بقائمة أو بطاقة
+          titleSmall: _s(15, w700), // تسمية حقل أو عنوان قسم
+          bodyLarge: _s(16, w500), // النص العادي والشرح
+          bodyMedium: _s(14, w500, RasilPalette.textSecondary), // نص ثانوي
+          bodySmall: _s(12, w500, RasilPalette.textSecondary), // الوقت والتفاصيل
+          labelLarge: _s(17, w800), // نص الأزرار
+          labelMedium: _s(14, w700), // التبويبات والشارات
+          labelSmall: _s(11, w700), // تسميات الشريط السفلي
         );
 
     return ThemeData(
@@ -70,8 +72,8 @@ abstract final class RasilTheme {
         filled: true,
         fillColor: Colors.white.withValues(alpha: 0.85),
         contentPadding:
-            const EdgeInsetsDirectional.symmetric(horizontal: 22, vertical: 16),
-        hintStyle: _s(17, w400, RasilPalette.textSecondary),
+            const EdgeInsetsDirectional.symmetric(horizontal: 20, vertical: 15),
+        hintStyle: _s(16, w500, RasilPalette.textSecondary),
         border: _pill(RasilPalette.cardBorder, 1),
         enabledBorder: _pill(RasilPalette.cardBorder, 1),
         focusedBorder: _pill(RasilPalette.blueLight, 1.5),
@@ -92,7 +94,7 @@ abstract final class RasilTheme {
       fontSize: size,
       fontWeight: weight,
       color: color ?? RasilPalette.navy,
-      height: 1.5,
+      height: 1.4,
     );
   }
 

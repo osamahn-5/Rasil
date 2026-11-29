@@ -10,38 +10,38 @@ void _phone(WidgetTester tester) {
 }
 
 void main() {
-  testWidgets('splash goes to register', (tester) async {
+  testWidgets('skip goes to chats, opens a chat and sends', (tester) async {
     _phone(tester);
     await tester.pumpWidget(const RasilApp());
     await tester.pump();
-    expect(find.text('ابدأ تجربة التواصل'), findsOneWidget);
-    await tester.tap(find.text('ابدأ تجربة التواصل'));
+    expect(find.text('تخطي'), findsOneWidget);
+    await tester.tap(find.text('تخطي'));
     await tester.pumpAndSettle();
-    expect(find.text('أهلاً بك'), findsOneWidget);
-  });
-
-  testWidgets('full flow reaches chats and sends a message', (tester) async {
-    _phone(tester);
-    await tester.pumpWidget(const RasilApp());
-    await tester.tap(find.text('ابدأ تجربة التواصل'));
+    // أول محادثة بالقائمة
+    await tester.tapAt(const Offset(200, 294));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField).first, '933123456');
-    await tester.tap(find.text('متابعة'));
-    await tester.pumpAndSettle();
-    expect(find.text('أدخل رمز التحقق'), findsOneWidget);
-    await tester.enterText(find.byType(TextField), '123456');
-    await tester.pumpAndSettle();
-    expect(find.text('ملفك الشخصي'), findsOneWidget);
-    await tester.enterText(find.byType(TextField), 'سامر');
-    await tester.tap(find.text('ابدأ'));
-    await tester.pumpAndSettle();
-    expect(find.text('أبو خالد'), findsWidgets);
-    await tester.tap(find.text('أبو خالد').first);
-    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsOneWidget);
     await tester.enterText(find.byType(TextField), 'مرحبا');
     await tester.pump();
-    await tester.tap(find.byType(Image).last);
+    await tester.testTextInput.receiveAction(TextInputAction.send);
     await tester.pump();
     expect(find.text('مرحبا'), findsOneWidget);
+  });
+
+  testWidgets('registration flow reaches chats', (tester) async {
+    _phone(tester);
+    await tester.pumpWidget(const RasilApp());
+    await tester.pump();
+    await tester.tapAt(const Offset(198, 719));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '933123456');
+    await tester.tapAt(const Offset(198, 719));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '123456');
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'سامر');
+    await tester.tapAt(const Offset(195, 728));
+    await tester.pumpAndSettle();
+    expect(find.text('تخطي'), findsNothing);
   });
 }

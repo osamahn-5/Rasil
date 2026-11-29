@@ -1,11 +1,9 @@
 import 'package:flutter/material.dart';
 
 import '../../data/session.dart';
-import '../../theme/rasil_palette.dart';
 import '../../theme/rasil_widgets.dart';
-import '../../widgets/common.dart';
-import '../home/home_shell.dart';
-import 'auth_scaffold.dart';
+import '../../widgets/design_screen.dart';
+import 'splash_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -24,89 +22,55 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   void _done() {
-    final name = _name.text.trim();
-    if (name.isEmpty) {
+    final n = _name.text.trim();
+    if (n.isEmpty) {
       showRasilSnack(context, 'اكتب اسمك أولاً');
       return;
     }
-    AppSession.name = name;
-    Navigator.of(context).pushAndRemoveUntil(
-      MaterialPageRoute<void>(builder: (_) => const HomeShell()),
-      (route) => false,
-    );
+    AppSession.name = n;
+    goHome(context);
   }
 
   @override
   Widget build(BuildContext context) {
-    final text = Theme.of(context).textTheme;
-    return AuthScaffold(
-      children: [
-        const SizedBox(height: 30),
-        Text(
-          'ملفك الشخصي',
-          textAlign: TextAlign.center,
-          style: text.headlineMedium?.copyWith(fontSize: 30),
-        ),
-        const SizedBox(height: 10),
-        Text(
-          'اختر اسماً يراه أصدقاؤك.',
-          textAlign: TextAlign.center,
-          style: text.bodyLarge,
-        ),
-        const SizedBox(height: 30),
-        Center(
-          child: GestureDetector(
-            onTap: () => showRasilSnack(context, 'اختيار الصورة قريباً'),
-            child: Stack(
-              clipBehavior: Clip.none,
-              children: [
-                const Avatar(
-                  size: 124,
-                  ring: AvatarRing.gold,
-                  icon: Icons.person_rounded,
-                ),
-                Positioned(
-                  bottom: 0,
-                  left: 0,
-                  child: Container(
-                    width: 38,
-                    height: 38,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      gradient: RasilPalette.blueGradient,
-                      border: Border.all(color: Colors.white, width: 2),
-                    ),
-                    child: const Icon(
-                      Icons.camera_alt_rounded,
-                      color: Colors.white,
-                      size: 20,
-                    ),
-                  ),
-                ),
-              ],
+    return DesignScreen(
+      asset: 'assets/screens/profile.jpg',
+      size: const Size(1001, 2181),
+      darkIcons: false,
+      background: const Color(0xFF1D3C7C),
+      onSkip: () => goHome(context),
+      placed: [
+        hot(box(840, 95, 955, 190), () => Navigator.of(context).maybePop(),
+            radius: 60),
+        hot(box(274, 583, 726, 1036),
+            () => showRasilSnack(context, 'اختيار الصورة قريباً'),
+            radius: 220),
+        Placed(box(80, 1180, 920, 1305), (context, s) {
+          return TextField(
+            controller: _name,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => _done(),
+            style: TextStyle(
+              fontSize: 48 * s,
+              fontWeight: FontWeight.w500,
+              color: const Color(0xFF0B2350),
             ),
-          ),
-        ),
-        const SizedBox(height: 30),
-        Text('الاسم', style: text.titleSmall),
-        const SizedBox(height: 10),
-        TextField(
-          controller: _name,
-          textInputAction: TextInputAction.done,
-          onSubmitted: (_) => _done(),
-          style: text.bodyLarge?.copyWith(fontSize: 20),
-          decoration: const InputDecoration(hintText: 'اسمك'),
-        ),
-        const Spacer(),
-        RasilButton(
-          label: 'ابدأ',
-          kind: RasilButtonKind.night,
-          height: 62,
-          onPressed: _done,
-        ),
-        const SizedBox(height: 14),
-        const LockNote('رسائلك مشفّرة ولا يراها أحد غيرك.'),
-        const SizedBox(height: 20),
+            decoration: InputDecoration(
+              hintText: 'اكتب اسمك',
+              hintStyle: TextStyle(
+                fontSize: 48 * s,
+                color: const Color(0xFF6B6A78).withValues(alpha: 0.7),
+              ),
+              border: InputBorder.none,
+              enabledBorder: InputBorder.none,
+              focusedBorder: InputBorder.none,
+              filled: false,
+              isDense: true,
+              contentPadding: EdgeInsets.symmetric(vertical: 40 * s),
+            ),
+          );
+        }),
+        hot(box(114, 1798, 886, 1957), _done, radius: 80),
       ],
     );
   }

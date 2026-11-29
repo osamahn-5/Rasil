@@ -22,6 +22,7 @@ flutter:
   assets:
     - assets/brand/rasil-mark.png
     - assets/images/
+    - assets/screens/
   fonts:
     - family: Tajawal
       fonts:

@@ -32,6 +32,7 @@ android {
         resources {
             // ملفات libsignal للكمبيوتر (ويندوز وماك)، ما إلها لزوم عالموبايل
             excludes += setOf("libsignal_jni*.dylib", "signal_jni*.dll")
+            excludes += setOf("assets/acknowledgments/libsignal-testing.md")
         }
         jniLibs {
             // ملف libsignal للتجارب الداخلية فقط
@@ -45,6 +46,8 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // arm64 بس (موبايلات اليوم)، لحتى ما تنحط نسخ libsignal للمعالجات التانية
+        ndk { abiFilters += listOf("arm64-v8a") }
     }
 
     signingConfigs {

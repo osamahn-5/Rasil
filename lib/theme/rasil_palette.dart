@@ -66,8 +66,7 @@ abstract final class RasilPalette {
 
   // الظلال: توهج أزرق مع لمسة ذهبية للعناصر النشطة
   static const blueGlow = [
-    BoxShadow(color: Color(0x735B8EE8), blurRadius: 28, offset: Offset(0, 10)),
-    BoxShadow(color: Color(0x4DF5A93B), blurRadius: 26),
+    BoxShadow(color: Color(0x4D3B6FD0), blurRadius: 14, offset: Offset(0, 5)),
   ];
 
   static const softShadow = [

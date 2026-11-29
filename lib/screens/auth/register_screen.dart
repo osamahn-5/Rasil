@@ -127,7 +127,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                     child: Row(
                       textDirection: TextDirection.ltr,
                       children: [
-                        Text(_code, style: t.titleMedium),
+                        Text(_code, textDirection: TextDirection.ltr, style: t.titleMedium),
                         const SizedBox(width: 2),
                         const Icon(Icons.keyboard_arrow_down_rounded,
                             color: RasilPalette.navy, size: 20),
@@ -141,7 +141,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
         ),
         const SizedBox(height: 12),
         Text(
-          'التحقق عبر تيليغرام متاح لجميع الدول، أما التحقق بالرسالة النصية فمتاح حالياً لأرقام سوريا (963+) فقط.',
+          'التحقق عبر تيليغرام متاح لجميع الدول، أما التحقق بالرسالة النصية فمتاح حالياً لأرقام سوريا (\u200E+963) فقط.',
           style: t.bodyMedium?.copyWith(color: RasilPalette.navy),
         ),
         const Spacer(),

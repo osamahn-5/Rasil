@@ -275,7 +275,7 @@ class FloatingNavBar extends StatelessWidget {
   final ValueChanged<int> onChanged;
 
   static const _items = [
-    ('إرسال جديد', Icons.history_edu_rounded),
+    ('إرسال جديد', Icons.rate_review_outlined),
     ('الدردشات', Icons.forum_outlined),
     ('المكالمات', Icons.phone_in_talk_outlined),
   ];

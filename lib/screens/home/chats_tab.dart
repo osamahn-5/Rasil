@@ -91,10 +91,10 @@ class _ChatsTabState extends State<ChatsTab> {
           ),
         ),
         SizedBox(
-          height: 96,
+          height: 90,
           child: ListView(
             scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
             children: [
               for (final s in kStories)
                 _Story(
@@ -139,15 +139,15 @@ class _Story extends StatelessWidget {
     return GestureDetector(
       onTap: onTap,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 5),
+        padding: const EdgeInsets.symmetric(horizontal: 2),
         child: SizedBox(
-          width: 60,
+          width: 56,
           child: Column(
             children: [
               if (add)
                 Container(
-                  width: 56,
-                  height: 56,
+                  width: 50,
+                  height: 50,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
                     gradient: RasilPalette.blueGradient,
@@ -160,7 +160,7 @@ class _Story extends StatelessWidget {
                 Avatar(
                   asset: story.person?.avatar,
                   icon: story.icon,
-                  size: 56,
+                  size: 50,
                   online: story.person?.online ?? false,
                 ),
               const SizedBox(height: 4),

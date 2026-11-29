@@ -37,6 +37,8 @@ android {
         jniLibs {
             // ملف libsignal للتجارب الداخلية فقط
             excludes += setOf("**/libsignal_jni_testing.so")
+            // arm64 بس (موبايلات اليوم): منشيل نسخ المعالجات التانية
+            excludes += setOf("lib/x86_64/**", "lib/x86/**", "lib/armeabi-v7a/**")
         }
     }
 
@@ -46,8 +48,6 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
-        // arm64 بس (موبايلات اليوم)، لحتى ما تنحط نسخ libsignal للمعالجات التانية
-        ndk { abiFilters += listOf("arm64-v8a") }
     }
 
     signingConfigs {

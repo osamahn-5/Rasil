@@ -1,4 +1,4 @@
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
 
 /// بيانات تجريبية بس لعرض التصميم. بتنشال لما نربط السيرفر.
 const String kImg = 'assets/images';

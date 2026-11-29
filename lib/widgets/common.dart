@@ -192,7 +192,7 @@ class FloatingNavBar extends StatelessWidget {
     return SafeArea(
       minimum: const EdgeInsets.fromLTRB(20, 0, 20, 12),
       child: Container(
-        height: 78,
+        height: 84,
         decoration: BoxDecoration(
           color: Colors.white.withValues(alpha: 0.92),
           borderRadius: BorderRadius.circular(39),
@@ -218,7 +218,7 @@ class FloatingNavBar extends StatelessWidget {
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Image.asset(_items[i].$2, height: 30),
+                        Image.asset(_items[i].$2, height: 26),
                         const SizedBox(height: 2),
                         Text(
                           _items[i].$1,

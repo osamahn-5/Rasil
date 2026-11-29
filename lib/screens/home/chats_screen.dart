@@ -100,16 +100,15 @@ class _ChatsScreenState extends State<ChatsScreen> {
           child: Row(
             children: [
               for (var i = 0; i < tabs.length; i++)
-                Padding(
-                  padding: const EdgeInsetsDirectional.only(end: 10),
+                Expanded(
+                  child: Padding(
+                  padding: const EdgeInsetsDirectional.only(end: 8),
                   child: GestureDetector(
                     onTap: () => setState(() => _tab = i),
                     child: AnimatedContainer(
                       duration: const Duration(milliseconds: 160),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 18,
-                        vertical: 9,
-                      ),
+                      alignment: Alignment.center,
+                      padding: const EdgeInsets.symmetric(vertical: 9),
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(22),
                         gradient: i == _tab ? RasilPalette.blueGradient : null,
@@ -127,6 +126,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
                         ),
                       ),
                     ),
+                  ),
                   ),
                 ),
             ],

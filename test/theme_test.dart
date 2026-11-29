@@ -30,7 +30,7 @@ void main() {
 
   test('خط واحد بس معرّف بالمشروع', () {
     final text = File('pubspec.yaml').readAsStringSync();
-    final count = RegExp(r'^\s*-?\s*family:', multiline: true)
+    final count = RegExp(r'^\s*-?\s*family:', multiLine: true)
         .allMatches(text)
         .length;
     expect(count, 1);

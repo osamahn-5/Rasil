@@ -1,0 +1,433 @@
+// التسجيل الحقيقي عبر بوت تيليغرام (المرحلة ١.٣).
+//
+// الطريقة:
+// 1. التطبيق بيبعت الرقم ← منرجّعله رابط للبوت فيه رمز جلسة.
+// 2. المستخدم بيفتح البوت وبيضغط «مشاركة رقمي» (زر تيليغرام الرسمي).
+// 3. منتأكد إنو الرقم يلي شاركه هو رقمه هو (مو جهة اتصال لغيره)، وإنو نفس الرقم يلي كتبه.
+// 4. البوت بيبعت رمز من ٦ أرقام ← المستخدم بيكتبه بالتطبيق.
+//
+// الأسرار (بـ Cloudflare Secrets، مو بالكود):
+//   TELEGRAM_BOT_TOKEN  توكن البوت من @BotFather
+// السر يلي بيتأكد إنو الطلبات جاية من تيليغرام بيتولّد من التوكن نفسه، فما في سر تاني.
+//
+// كل النصوص يلي بتوصل للمستخدم بالفصحى.
+
+const BOT_USERNAME = 'RasilVerifyBot';
+const WEBHOOK_PATH = '/tg/webhook';
+
+const SESSION_TTL = 15 * 60; // الجلسة صالحة ربع ساعة لحد ما يشارك رقمه
+const CODE_TTL = 10 * 60; // الرمز صالح ١٠ دقايق
+const TICKET_TTL = 60 * 60; // تذكرة التسجيل صالحة ساعة
+
+// حدود المحاولات (من brief.md)
+const LIMIT_PHONES_PER_DEVICE = 3; // أرقام مختلفة لكل موبايل خلال ٢٤ ساعة
+const LIMIT_CODES_PER_PHONE = 3; // طلبات رمز لكل رقم بالساعة
+const LIMIT_WRONG_CODES = 5; // رمز غلط، وبعدها الرقم بيتقفل ساعة
+const HOUR = 3600;
+const DAY = 24 * HOUR;
+
+// ───────────── أدوات صغيرة ─────────────
+
+const now = () => Math.floor(Date.now() / 1000);
+
+function json(data, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+    },
+  });
+}
+
+const fail = (error, status = 400, extra = {}) => json({ ok: false, error, ...extra }, status);
+
+function b64url(bytes) {
+  let s = '';
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function randomToken(n = 24) {
+  return b64url(crypto.getRandomValues(new Uint8Array(n)));
+}
+
+function hex(buf) {
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function sha256(text) {
+  return hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
+}
+
+async function hmac(key, text) {
+  const k = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(key),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  );
+  return hex(await crypto.subtle.sign('HMAC', k, new TextEncoder().encode(text)));
+}
+
+/** مقارنة بدون ما يبيّن الوقت قديش الحروف متطابقة. */
+function safeEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+/** رمز من ٦ أرقام، عشوائي بالتساوي. */
+function sixDigits() {
+  const max = 4_294_000_000; // أكبر مضاعف لمليون أصغر من 2^32
+  let x;
+  do {
+    x = crypto.getRandomValues(new Uint32Array(1))[0];
+  } while (x >= max);
+  return String(x % 1_000_000).padStart(6, '0');
+}
+
+/** بيرتّب الرقم بالصيغة الدولية +963...، أو null إذا مو رقم صالح. */
+export function normalizePhone(input) {
+  if (typeof input !== 'string') return null;
+  let s = input.trim().replace(/[\s\-().]/g, '');
+  if (s.startsWith('00')) s = '+' + s.slice(2);
+  if (!s.startsWith('+')) s = '+' + s;
+  return /^\+[1-9]\d{7,14}$/.test(s) ? s : null;
+}
+
+async function readJson(request) {
+  try {
+    const len = Number(request.headers.get('content-length') || 0);
+    if (len > 4096) return null;
+    return await request.json();
+  } catch {
+    return null;
+  }
+}
+
+// ───────────── حدود المحاولات (جدول rate_limits) ─────────────
+
+async function getLimit(env, key, windowSec) {
+  const row = await env.DB.prepare('SELECT count, window_start FROM rate_limits WHERE key = ?')
+    .bind(key)
+    .first();
+  if (!row || row.window_start + windowSec <= now()) return { count: 0, until: 0 };
+  return { count: row.count, until: row.window_start + windowSec };
+}
+
+/** بيزيد العدّاد. بيرجّع العدد الجديد. */
+async function bump(env, key, windowSec) {
+  const t = now();
+  const row = await env.DB.prepare(
+    `INSERT INTO rate_limits (key, count, window_start) VALUES (?1, 1, ?2)
+     ON CONFLICT(key) DO UPDATE SET
+       count = CASE WHEN window_start + ?3 <= ?2 THEN 1 ELSE count + 1 END,
+       window_start = CASE WHEN window_start + ?3 <= ?2 THEN ?2 ELSE window_start END
+     RETURNING count`,
+  )
+    .bind(key, t, windowSec)
+    .first();
+  return row.count;
+}
+
+/** إذا الرقم مقفول (٥ رموز غلط)، بيرجّع لأيمتى. */
+async function lockedUntil(env, phone) {
+  const l = await getLimit(env, `wrong:${phone}`, HOUR);
+  return l.count >= LIMIT_WRONG_CODES ? l.until : 0;
+}
+
+/** حد عنوان الشبكة من كلاود فلير (ما منخزّن العنوان أبداً). */
+async function ipAllowed(env, request) {
+  if (!env.IP_LIMIT) return true;
+  try {
+    const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+    const { success } = await env.IP_LIMIT.limit({ key: await sha256('ip:' + ip) });
+    return success;
+  } catch {
+    return true;
+  }
+}
+
+async function cleanup(env) {
+  const t = now();
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM verify_sessions WHERE created_at < ?').bind(t - DAY),
+    env.DB.prepare('DELETE FROM rate_limits WHERE window_start < ?').bind(t - 2 * DAY),
+  ]);
+}
+
+// ───────────── تيليغرام ─────────────
+
+async function tg(env, method, body) {
+  const res = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  return res.json().catch(() => ({ ok: false }));
+}
+
+const webhookSecret = (env) => hmac(env.TELEGRAM_BOT_TOKEN, 'rasil-webhook-v1');
+
+const say = (env, chatId, text, extra = {}) =>
+  tg(env, 'sendMessage', { chat_id: chatId, text, ...extra });
+
+const SHARE_KEYBOARD = {
+  reply_markup: {
+    keyboard: [[{ text: '📱 مشاركة رقمي', request_contact: true }]],
+    resize_keyboard: true,
+    one_time_keyboard: true,
+  },
+};
+const NO_KEYBOARD = { reply_markup: { remove_keyboard: true } };
+
+/** بيربط البوت بالسيرفر (مرة وحدة بعد إضافة التوكن، وبعد كل رفع). */
+export async function setupWebhook(request, env) {
+  if (!env.TELEGRAM_BOT_TOKEN) return fail('bot_token_missing', 503);
+  const url = new URL(request.url);
+  const hookUrl = `https://${url.host}${WEBHOOK_PATH}`;
+  const r = await tg(env, 'setWebhook', {
+    url: hookUrl,
+    secret_token: await webhookSecret(env),
+    allowed_updates: ['message'],
+    drop_pending_updates: true,
+  });
+  const me = await tg(env, 'getMe', {});
+  return json({ ok: !!r.ok, webhook: !!r.ok, bot: me.result?.username || null }, r.ok ? 200 : 502);
+}
+
+/** الرسائل يلي بتجي من تيليغرام. */
+export async function telegramWebhook(request, env) {
+  if (!env.TELEGRAM_BOT_TOKEN) return new Response('no', { status: 503 });
+  const got = request.headers.get('x-telegram-bot-api-secret-token') || '';
+  if (!safeEqual(got, await webhookSecret(env))) return new Response('no', { status: 401 });
+
+  const update = await request.json().catch(() => null);
+  const msg = update?.message;
+  // تيليغرام بيستنى 200 دايماً، وإلا بيرجع يبعت نفس الرسالة
+  if (!msg || msg.chat?.type !== 'private') return new Response('ok');
+  const chatId = msg.chat.id;
+
+  try {
+    if (msg.contact) {
+      await onContact(env, msg, chatId);
+    } else if (typeof msg.text === 'string' && msg.text.startsWith('/start')) {
+      await onStart(env, msg.text.slice(6).trim(), chatId);
+    } else {
+      await say(
+        env,
+        chatId,
+        'مرحباً بك في بوت التحقق من رَسيل.\nلبدء التحقق، افتح تطبيق رَسيل واكتب رقمك، ثم اضغط «فتح تيليغرام».',
+      );
+    }
+  } catch (e) {
+    await say(env, chatId, 'حدث خطأ مؤقت. يرجى المحاولة مرة أخرى بعد قليل.').catch(() => {});
+  }
+  return new Response('ok');
+}
+
+async function onStart(env, sessionId, chatId) {
+  if (!/^[A-Za-z0-9_-]{16,64}$/.test(sessionId)) {
+    await say(env, chatId, 'لبدء التحقق، افتح تطبيق رَسيل واكتب رقمك، ثم اضغط «فتح تيليغرام».');
+    return;
+  }
+  const s = await env.DB.prepare(
+    'SELECT id, phone, created_at, verified_at FROM verify_sessions WHERE id = ?',
+  )
+    .bind(sessionId)
+    .first();
+  if (!s || s.verified_at || s.created_at + SESSION_TTL < now()) {
+    await say(env, chatId, 'انتهت صلاحية هذا الرابط. ارجع إلى التطبيق واطلب رابطاً جديداً.', NO_KEYBOARD);
+    return;
+  }
+  await env.DB.prepare('UPDATE verify_sessions SET tg_chat_id = ? WHERE id = ?')
+    .bind(chatId, s.id)
+    .run();
+  await say(
+    env,
+    chatId,
+    `للتحقق من الرقم ${s.phone}\nاضغط زر «مشاركة رقمي» في الأسفل.`,
+    SHARE_KEYBOARD,
+  );
+}
+
+async function onContact(env, msg, chatId) {
+  const c = msg.contact;
+  // لازم يكون رقمه هو، مو جهة اتصال لحدا تاني
+  if (!c.user_id || c.user_id !== msg.from?.id) {
+    await say(env, chatId, 'يرجى مشاركة رقمك أنت عبر زر «مشاركة رقمي» فقط.', SHARE_KEYBOARD);
+    return;
+  }
+  const s = await env.DB.prepare(
+    `SELECT id, phone, created_at FROM verify_sessions
+     WHERE tg_chat_id = ? AND verified_at IS NULL
+     ORDER BY created_at DESC LIMIT 1`,
+  )
+    .bind(chatId)
+    .first();
+  if (!s || s.created_at + SESSION_TTL < now()) {
+    await say(env, chatId, 'لا يوجد طلب تحقق حالي. ارجع إلى التطبيق واطلب رابطاً جديداً.', NO_KEYBOARD);
+    return;
+  }
+  const shared = normalizePhone(String(c.phone_number || ''));
+  if (shared !== s.phone) {
+    await say(
+      env,
+      chatId,
+      'الرقم المرتبط بحسابك في تيليغرام لا يطابق الرقم الذي كتبته في التطبيق.\nتأكد من الرقم في التطبيق ثم أعد المحاولة.',
+      NO_KEYBOARD,
+    );
+    return;
+  }
+  const until = await lockedUntil(env, s.phone);
+  if (until) {
+    await say(env, chatId, 'تم إيقاف التحقق لهذا الرقم مؤقتاً بسبب محاولات كثيرة. حاول بعد ساعة.', NO_KEYBOARD);
+    return;
+  }
+  const code = sixDigits();
+  await env.DB.prepare(
+    'UPDATE verify_sessions SET code_hash = ?, code_at = ?, attempts = 0 WHERE id = ?',
+  )
+    .bind(await sha256(`${s.id}:${code}`), now(), s.id)
+    .run();
+  await say(
+    env,
+    chatId,
+    `رمز التحقق في رَسيل: ${code}\n\nالرمز صالح لمدة ١٠ دقائق. لا تشاركه مع أي أحد، فرَسيل لن يطلبه منك أبداً.`,
+    NO_KEYBOARD,
+  );
+}
+
+// ───────────── طلبات التطبيق ─────────────
+
+/**
+ * POST /v1/register/start  { phone, device_id }
+ * بيرجّع رابط البوت فيه رمز الجلسة.
+ */
+export async function registerStart(request, env) {
+  if (!env.TELEGRAM_BOT_TOKEN) return fail('bot_not_ready', 503);
+  if (!(await ipAllowed(env, request))) return fail('too_many_requests', 429);
+
+  const body = await readJson(request);
+  const phone = normalizePhone(body?.phone);
+  const deviceId = typeof body?.device_id === 'string' ? body.device_id : '';
+  if (!phone) return fail('bad_phone');
+  if (deviceId.length < 16 || deviceId.length > 128) return fail('bad_device');
+
+  await cleanup(env);
+
+  const account = await env.DB.prepare('SELECT banned FROM accounts WHERE phone = ?')
+    .bind(phone)
+    .first();
+  if (account?.banned) return fail('banned', 403);
+
+  const locked = await lockedUntil(env, phone);
+  if (locked) return fail('phone_locked', 429, { retry_after: locked - now() });
+
+  // ٣ أرقام مختلفة لكل موبايل خلال ٢٤ ساعة
+  const dev = await sha256('dev:' + deviceId);
+  const pairKey = `devphone:${dev}:${await sha256(phone)}`;
+  const pair = await getLimit(env, pairKey, DAY);
+  if (!pair.count) {
+    const phones = await getLimit(env, `devphones:${dev}`, DAY);
+    if (phones.count >= LIMIT_PHONES_PER_DEVICE) {
+      return fail('device_limit', 429, { retry_after: phones.until - now() });
+    }
+  }
+
+  // ٣ طلبات رمز لكل رقم بالساعة
+  const codes = await getLimit(env, `code:${phone}`, HOUR);
+  if (codes.count >= LIMIT_CODES_PER_PHONE) {
+    return fail('phone_limit', 429, { retry_after: codes.until - now() });
+  }
+
+  if (!pair.count) {
+    await bump(env, `devphones:${dev}`, DAY);
+    await bump(env, pairKey, DAY);
+  }
+  await bump(env, `code:${phone}`, HOUR);
+
+  const id = randomToken(24); // 32 حرف، بيتسع برابط تيليغرام
+  await env.DB.prepare(
+    'INSERT INTO verify_sessions (id, phone, attempts, created_at) VALUES (?, ?, 0, ?)',
+  )
+    .bind(id, phone, now())
+    .run();
+
+  return json({
+    ok: true,
+    session_id: id,
+    phone,
+    bot_url: `https://t.me/${BOT_USERNAME}?start=${id}`,
+    expires_in: SESSION_TTL,
+  });
+}
+
+/**
+ * POST /v1/register/verify  { session_id, code }
+ * إذا الرمز صح، بيرجّع تذكرة التسجيل (بتنستعمل بـ ١.٤ لعمل الحساب ورفع المفاتيح).
+ */
+export async function registerVerify(request, env) {
+  if (!(await ipAllowed(env, request))) return fail('too_many_requests', 429);
+
+  const body = await readJson(request);
+  const sid = typeof body?.session_id === 'string' ? body.session_id : '';
+  const code = typeof body?.code === 'string' ? body.code.trim() : '';
+  if (!/^[A-Za-z0-9_-]{16,64}$/.test(sid)) return fail('bad_session');
+  if (!/^\d{6}$/.test(code)) return fail('bad_code');
+
+  const s = await env.DB.prepare(
+    'SELECT id, phone, code_hash, code_at, attempts, verified_at FROM verify_sessions WHERE id = ?',
+  )
+    .bind(sid)
+    .first();
+  if (!s || s.verified_at) return fail('session_expired', 410);
+  const locked = await lockedUntil(env, s.phone);
+  if (locked) return fail('phone_locked', 429, { retry_after: locked - now() });
+
+  if (!s.code_hash) return fail('code_not_sent', 409);
+
+  if (s.code_at + CODE_TTL < now()) return fail('code_expired', 410);
+
+  const ok = safeEqual(await sha256(`${s.id}:${code}`), s.code_hash);
+  if (!ok) {
+    const wrong = await bump(env, `wrong:${s.phone}`, HOUR);
+    await env.DB.prepare('UPDATE verify_sessions SET attempts = attempts + 1 WHERE id = ?')
+      .bind(s.id)
+      .run();
+    const left = Math.max(0, LIMIT_WRONG_CODES - wrong);
+    if (left === 0) {
+      // انقفل: منمسح الرمز كمان
+      await env.DB.prepare('UPDATE verify_sessions SET code_hash = NULL WHERE id = ?')
+        .bind(s.id)
+        .run();
+      return fail('phone_locked', 429, { retry_after: HOUR });
+    }
+    return fail('wrong_code', 400, { attempts_left: left });
+  }
+
+  const ticket = randomToken(32);
+  await env.DB.prepare(
+    `UPDATE verify_sessions
+     SET verified_at = ?, ticket_hash = ?, code_hash = NULL, tg_chat_id = NULL
+     WHERE id = ?`,
+  )
+    .bind(now(), await sha256('ticket:' + ticket), s.id)
+    .run();
+  await env.DB.prepare('DELETE FROM rate_limits WHERE key = ?').bind(`wrong:${s.phone}`).run();
+
+  const existing = await env.DB.prepare('SELECT 1 AS x FROM accounts WHERE phone = ?')
+    .bind(s.phone)
+    .first();
+
+  return json({
+    ok: true,
+    phone: s.phone,
+    ticket,
+    ticket_expires_in: TICKET_TTL,
+    existing_account: !!existing,
+  });
+}

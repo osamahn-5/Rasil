@@ -22,5 +22,14 @@
   "durable_objects": {
     "bindings": [{ "name": "MAILBOX", "class_name": "Mailbox" }]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Mailbox"] }]
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Mailbox"] }],
+
+  // حد عنوان الشبكة لطلبات التسجيل: ١٠ طلبات بالدقيقة لكل عنوان.
+  // كلاود فلير بيعدّ بالذاكرة، وما منخزّن العنوان أبداً.
+  "ratelimits": [
+    { "name": "IP_LIMIT", "namespace_id": "1301", "simple": { "limit": 10, "period": 60 } }
+  ]
+
+  // الأسرار (بتنحط من لوحة كلاود فلير، مو هون):
+  //   TELEGRAM_BOT_TOKEN
 }

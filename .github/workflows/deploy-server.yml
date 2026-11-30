@@ -113,3 +113,9 @@ jobs:
           echo "$OUT" | jq -e '.ok == true and .db == true and .mailbox == true' > /dev/null \
             && echo "✅ السيرفر شغّال: القاعدة وصناديق البريد تمام" \
             || { echo "❌ السيرفر مو تمام"; exit 1; }
+          if echo "$OUT" | jq -e '.bot == true' > /dev/null; then
+            echo "ربط بوت تيليغرام بالسيرفر:"
+            curl -s -X POST https://rasil-server.rasil-app.workers.dev/tg/setup | jq -c .
+          else
+            echo "ℹ️ توكن البوت لسا مو مضاف بـ Cloudflare Secrets"
+          fi

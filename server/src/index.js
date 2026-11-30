@@ -1,10 +1,12 @@
 // سيرفر رَسيل (Cloudflare Worker)
 // المرحلة ١.٢: الأساس (قاعدة البيانات + صناديق البريد).
+// المرحلة ١.٣: التسجيل عبر بوت تيليغرام (register.js).
 // قاعدة: ما منسجّل عناوين IP ولا محتوى ولا مين حكى مع مين.
 
 export { Mailbox } from './mailbox.js';
+import { registerStart, registerVerify, setupWebhook, telegramWebhook } from './register.js';
 
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -52,10 +54,27 @@ export default {
           version: VERSION,
           db,
           mailbox,
+          bot: !!env.TELEGRAM_BOT_TOKEN,
           time: new Date().toISOString(),
         },
         db && mailbox ? 200 : 503,
       );
+    }
+
+    if (request.method === 'POST') {
+      switch (url.pathname) {
+        case '/v1/register/start':
+          return registerStart(request, env);
+        case '/v1/register/verify':
+          return registerVerify(request, env);
+        case '/tg/webhook':
+          return telegramWebhook(request, env);
+      }
+    }
+
+    // ربط البوت بالسيرفر (بينفتح مرة من المتصفح بعد إضافة التوكن)
+    if ((request.method === 'GET' || request.method === 'POST') && url.pathname === '/tg/setup') {
+      return setupWebhook(request, env);
     }
 
     return json({ ok: false, error: 'not_found' }, 404);

@@ -4,7 +4,7 @@
 // قاعدة: ما منسجّل عناوين IP ولا محتوى ولا مين حكى مع مين.
 
 export { Mailbox } from './mailbox.js';
-import { registerStart, registerVerify, setupWebhook, telegramWebhook } from './register.js';
+import { cleanup, registerStart, registerVerify, setupWebhook, telegramWebhook } from './register.js';
 
 const VERSION = '0.2.0';
 
@@ -78,5 +78,10 @@ export default {
     }
 
     return json({ ok: false, error: 'not_found' }, 404);
+  },
+
+  // مرة باليوم: منمسح جلسات التحقق والعدّادات القديمة (بدل ما نمسح مع كل طلب)
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(cleanup(env));
   },
 };

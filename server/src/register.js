@@ -162,7 +162,8 @@ async function chatAllowed(env, chatId) {
   }
 }
 
-async function cleanup(env) {
+/** تنظيف الجلسات والعدّادات القديمة. بيشتغل مرة باليوم (Cron)، مو مع كل طلب. */
+export async function cleanup(env) {
   const t = now();
   await env.DB.batch([
     env.DB.prepare('DELETE FROM verify_sessions WHERE created_at < ?').bind(t - DAY),
@@ -334,8 +335,6 @@ export async function registerStart(request, env) {
   const deviceId = typeof body?.device_id === 'string' ? body.device_id : '';
   if (!phone) return fail('bad_phone');
   if (deviceId.length < 16 || deviceId.length > 128) return fail('bad_device');
-
-  await cleanup(env);
 
   const account = await env.DB.prepare('SELECT banned FROM accounts WHERE phone = ?')
     .bind(phone)

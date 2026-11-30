@@ -51,7 +51,7 @@
 - الشاشات الموجودة (التسجيل، التحقق، الملف) بتنربط بالسيرفر، وزر «تخطي» بينشال.
 - **إنت:** بتحط توكن البوت بـ Cloudflare Secrets. **النموذج:** Opus.
 
-**١.٣أ السيرفر والبوت** (`server/src/register.js`):
+**١.٣أ السيرفر والبوت ✅** (`server/src/register.js`):
 - `POST /v1/register/start` ‏{phone, device_id} ← رابط البوت `t.me/RasilVerifyBot?start=<جلسة>`.
 - البوت: `/start` ← زر «مشاركة رقمي» ← منتأكد إنو الرقم إلو هو (`contact.user_id == from.id`) وبيطابق المكتوب ← رمز ٦ أرقام صالح ١٠ دقايق (مخزّن hash).
 - `POST /v1/register/verify` ‏{session_id, code} ← تذكرة تسجيل صالحة ساعة (بتنستعمل بـ ١.٤ لعمل الحساب ورفع المفاتيح).

@@ -69,5 +69,5 @@
 - **اتعمل بالمرحلة ١:** ١.١ ✅ libsignal الرسمي (`libsignal-android` 0.108.6) موصول عبر MethodChannel `app.rasil/crypto`، وشاشة «فحص التشفير» (ضغطة مطوّلة على «عن رَسيل») قالت «نجح» على dev-32 (حجم ٢٨ ميغا). لازم `proguard-rules.pro` يضل لحتى R8 ما يشيل دوال libsignal.
 - **انضاف للخطة:** رقم فريد وترتيب مضمون لكل رسالة (١.٦)، وتعديل وحذف عند الجميع (١.٦ب). الحد الزمني للتعديل والحذف: ٢٤ ساعة.
 - **١.٢ ✅:** السيرفر بيترفع لحاله (`deploy-server.yml`) وبيتأكد قبل أي شي إنو الحساب هو حساب رَسيل (نطاق `rasil-app`). قاعدة `rasil-db` بأوروبا الشرقية (EEUR) بجداولها، وصناديق البريد شغّالة. `/health` بيرجّع `db: true` و`mailbox: true`. الأسرار: `CLOUDFLARE_API_TOKEN` و`CLOUDFLARE_ACCOUNT_ID` بـ GitHub Secrets.
-- **١.٣أ (عم نشتغل عليها):** كود السيرفر والبوت انرفع (`register.js` + `0002_telegram_verify.sql`)، ومجرّب محلياً. ناقص: المستخدم يحط `TELEGRAM_BOT_TOKEN` بـ Cloudflare Secrets ويفتح `/tg/setup`.
+- **١.٣أ ✅:** السيرفر والبوت شغّالين (`register.js` + `0002_telegram_verify.sql`). `TELEGRAM_BOT_TOKEN` بـ Cloudflare Secrets، والبوت مربوط عبر `/tg/setup` وبيرد.
 - **الخطوة الجاية:** ١.٣ب ربط شاشات التسجيل والتحقق بالسيرفر وشيل «تخطي» (Opus).

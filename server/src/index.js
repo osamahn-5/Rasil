@@ -1,12 +1,14 @@
 // سيرفر رَسيل (Cloudflare Worker)
 // المرحلة ١.٢: الأساس (قاعدة البيانات + صناديق البريد).
 // المرحلة ١.٣: التسجيل عبر بوت تيليغرام (register.js).
+// المرحلة ١.٤: عمل الحساب ورفع المفاتيح العامة (account.js).
 // قاعدة: ما منسجّل عناوين IP ولا محتوى ولا مين حكى مع مين.
 
 export { Mailbox } from './mailbox.js';
+import { accountCreate } from './account.js';
 import { cleanup, registerStart, registerVerify, setupWebhook, telegramWebhook } from './register.js';
 
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -24,7 +26,10 @@ async function checkDb(env) {
     const row = await env.DB.prepare(
       "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('accounts','signed_prekeys','kyber_prekeys','one_time_prekeys','verify_sessions','rate_limits','stats_daily')",
     ).first();
-    return row?.n === 7;
+    if (row?.n !== 7) return false;
+    // جداول ١.٤ (كلمة سر الجهاز)
+    await env.DB.prepare('SELECT auth_hash FROM accounts LIMIT 0').run();
+    return true;
   } catch {
     return false;
   }
@@ -67,6 +72,8 @@ export default {
           return registerStart(request, env);
         case '/v1/register/verify':
           return registerVerify(request, env);
+        case '/v1/account/create':
+          return accountCreate(request, env);
         case '/tg/webhook':
           return telegramWebhook(request, env);
       }

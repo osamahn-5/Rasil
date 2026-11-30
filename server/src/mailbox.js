@@ -66,6 +66,11 @@ export class Mailbox extends DurableObject {
     return { removed: this.sql.exec('DELETE FROM messages WHERE id = ?', String(id)).rowsWritten };
   }
 
+  /** موبايل جديد لنفس الحساب: الرسائل القديمة ما عاد حدا بيقدر يفكها، فمنمسحها كلها. */
+  async clear() {
+    return { removed: this.sql.exec('DELETE FROM messages').rowsWritten };
+  }
+
   /** عدد الرسائل الناطرة. */
   async count() {
     return this.sql.exec('SELECT COUNT(*) AS n FROM messages').one().n;

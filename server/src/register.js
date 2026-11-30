@@ -17,20 +17,20 @@ const WEBHOOK_PATH = '/tg/webhook';
 
 const SESSION_TTL = 15 * 60; // الجلسة صالحة ربع ساعة لحد ما يشارك رقمه
 const CODE_TTL = 10 * 60; // الرمز صالح ١٠ دقايق
-const TICKET_TTL = 60 * 60; // تذكرة التسجيل صالحة ساعة
+export const TICKET_TTL = 60 * 60; // تذكرة التسجيل صالحة ساعة
 
 // حدود المحاولات (من brief.md)
 const LIMIT_PHONES_PER_DEVICE = 3; // أرقام مختلفة لكل موبايل خلال ٢٤ ساعة
 const LIMIT_CODES_PER_PHONE = 3; // طلبات رمز لكل رقم بالساعة
 const LIMIT_WRONG_CODES = 5; // رمز غلط، وبعدها الرقم بيتقفل ساعة
 const HOUR = 3600;
-const DAY = 24 * HOUR;
+export const DAY = 24 * HOUR;
 
 // ───────────── أدوات صغيرة ─────────────
 
-const now = () => Math.floor(Date.now() / 1000);
+export const now = () => Math.floor(Date.now() / 1000);
 
-function json(data, status = 200) {
+export function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
@@ -40,9 +40,9 @@ function json(data, status = 200) {
   });
 }
 
-const fail = (error, status = 400, extra = {}) => json({ ok: false, error, ...extra }, status);
+export const fail = (error, status = 400, extra = {}) => json({ ok: false, error, ...extra }, status);
 
-function b64url(bytes) {
+export function b64url(bytes) {
   let s = '';
   for (const b of bytes) s += String.fromCharCode(b);
   return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -56,7 +56,7 @@ function hex(buf) {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function sha256(text) {
+export async function sha256(text) {
   return hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
 }
 
@@ -110,7 +110,7 @@ async function readJson(request) {
 
 // ───────────── حدود المحاولات (جدول rate_limits) ─────────────
 
-async function getLimit(env, key, windowSec) {
+export async function getLimit(env, key, windowSec) {
   const row = await env.DB.prepare('SELECT count, window_start FROM rate_limits WHERE key = ?')
     .bind(key)
     .first();
@@ -118,18 +118,20 @@ async function getLimit(env, key, windowSec) {
   return { count: row.count, until: row.window_start + windowSec };
 }
 
-/** بيزيد العدّاد. بيرجّع العدد الجديد. */
-async function bump(env, key, windowSec) {
-  const t = now();
-  const row = await env.DB.prepare(
+/** أمر زيادة العدّاد (بينفع لحاله أو جوّا batch). */
+export function bumpStmt(env, key, windowSec) {
+  return env.DB.prepare(
     `INSERT INTO rate_limits (key, count, window_start) VALUES (?1, 1, ?2)
      ON CONFLICT(key) DO UPDATE SET
        count = CASE WHEN window_start + ?3 <= ?2 THEN 1 ELSE count + 1 END,
        window_start = CASE WHEN window_start + ?3 <= ?2 THEN ?2 ELSE window_start END
      RETURNING count`,
-  )
-    .bind(key, t, windowSec)
-    .first();
+  ).bind(key, now(), windowSec);
+}
+
+/** بيزيد العدّاد. بيرجّع العدد الجديد. */
+async function bump(env, key, windowSec) {
+  const row = await bumpStmt(env, key, windowSec).first();
   return row.count;
 }
 
@@ -140,7 +142,7 @@ async function lockedUntil(env, phone) {
 }
 
 /** حد عنوان الشبكة من كلاود فلير (ما منخزّن العنوان أبداً). */
-async function ipAllowed(env, request) {
+export async function ipAllowed(env, request) {
   if (!env.IP_LIMIT) return true;
   try {
     const ip = request.headers.get('cf-connecting-ip') || 'unknown';

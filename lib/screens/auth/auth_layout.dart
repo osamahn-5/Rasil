@@ -11,7 +11,7 @@ void goHome(BuildContext context) {
   );
 }
 
-/// هيكل شاشات الدخول: الخلفية الليلية + رجوع + تخطي + محتوى بيتمرّر.
+/// هيكل شاشات الدخول: الخلفية الليلية + رجوع + محتوى بيتمرّر.
 class AuthLayout extends StatelessWidget {
   const AuthLayout({super.key, required this.children, this.back = true});
 
@@ -37,8 +37,6 @@ class AuthLayout extends StatelessWidget {
                     child: Row(
                       children: [
                         if (back) const BackCircle(onDark: true),
-                        const Spacer(),
-                        _SkipChip(onTap: () => goHome(context)),
                       ],
                     ),
                   ),
@@ -48,33 +46,6 @@ class AuthLayout extends StatelessWidget {
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _SkipChip extends StatelessWidget {
-  const _SkipChip({required this.onTap});
-
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: Colors.white.withValues(alpha: 0.3),
-      shape: StadiumBorder(
-        side: BorderSide(color: Colors.white.withValues(alpha: 0.65)),
-      ),
-      child: InkWell(
-        customBorder: const StadiumBorder(),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
-          child: Text(
-            'تخطي',
-            style: Theme.of(context).textTheme.labelMedium,
-          ),
-        ),
       ),
     );
   }

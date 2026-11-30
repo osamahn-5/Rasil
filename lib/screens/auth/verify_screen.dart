@@ -4,13 +4,18 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../data/session.dart';
+import '../../services/device.dart';
+import '../../services/register_api.dart';
 import '../../theme/rasil_palette.dart';
 import '../../theme/rasil_widgets.dart';
 import 'auth_layout.dart';
 import 'profile_screen.dart';
 
 class VerifyScreen extends StatefulWidget {
-  const VerifyScreen({super.key});
+  const VerifyScreen({super.key, required this.start});
+
+  /// جلسة التحقق من السيرفر (فيها رابط البوت).
+  final RegisterStart start;
 
   @override
   State<VerifyScreen> createState() => _VerifyScreenState();
@@ -21,11 +26,14 @@ class _VerifyScreenState extends State<VerifyScreen> {
   final _code = TextEditingController();
   final _focus = FocusNode();
   Timer? _timer;
-  int _seconds = 45;
+  int _seconds = 60;
   int _left = _maxAttempts;
   bool _error = false;
+  bool _busy = false;
+  String? _lockMessage;
+  late RegisterStart _start = widget.start;
 
-  bool get _locked => _left <= 0;
+  bool get _locked => _left <= 0 || _lockMessage != null;
 
   @override
   void initState() {
@@ -36,7 +44,7 @@ class _VerifyScreenState extends State<VerifyScreen> {
 
   void _startTimer() {
     _timer?.cancel();
-    setState(() => _seconds = 45);
+    setState(() => _seconds = 60);
     _timer = Timer.periodic(const Duration(seconds: 1), (t) {
       if (!mounted) return;
       setState(() => _seconds = _seconds > 0 ? _seconds - 1 : 0);
@@ -52,25 +60,73 @@ class _VerifyScreenState extends State<VerifyScreen> {
     super.dispose();
   }
 
-  void _submit() {
-    if (_locked) return;
+  Future<void> _openBot() async {
+    final ok = await openTelegram(_start.botUrl);
+    if (!ok && mounted) {
+      showRasilSnack(context, 'تعذّر فتح تيليغرام. تأكد أنه مثبّت على جهازك.');
+    }
+  }
+
+  /// طلب رمز جديد = جلسة جديدة بالسيرفر، ومنفتح البوت من جديد.
+  Future<void> _resend() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final next = await startRegistration(
+        phone: _start.phone,
+        deviceId: await deviceId(),
+      );
+      if (!mounted) return;
+      setState(() {
+        _start = next;
+        _error = false;
+        _code.clear();
+      });
+      _startTimer();
+      await _openBot();
+    } on RegisterError catch (e) {
+      if (mounted) showRasilSnack(context, e.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _submit() async {
+    if (_locked || _busy) return;
     final v = _code.text;
     if (v.length < 6) {
       showRasilSnack(context, 'أدخل الرمز المكوّن من 6 أرقام');
       return;
     }
-    // تجريبي: أي رمز مقبول ما عدا 000000. بيتبدّل بالسيرفر لاحقاً.
-    if (v == '000000') {
+    setState(() => _busy = true);
+    try {
+      final ok = await verifyCode(sessionId: _start.sessionId, code: v);
+      AppSession.verifiedPhone = ok.phone;
+      AppSession.ticket = ok.ticket;
+      await AppSession.save();
+      if (!mounted) return;
+      // ما في رجعة لشاشات التسجيل بعد النجاح
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute<void>(builder: (_) => const ProfileScreen()),
+        (route) => false,
+      );
+    } on RegisterError catch (e) {
+      if (!mounted) return;
       setState(() {
-        _left--;
-        _error = true;
         _code.clear();
+        if (e.code == 'wrong_code') {
+          _error = true;
+          _left = e.attemptsLeft ?? (_left - 1);
+        } else if (e.code == 'phone_locked') {
+          _left = 0;
+          _lockMessage = e.message;
+        } else {
+          showRasilSnack(context, e.message);
+        }
       });
-      return;
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => const ProfileScreen()),
-    );
   }
 
   @override
@@ -78,7 +134,7 @@ class _VerifyScreenState extends State<VerifyScreen> {
     final t = Theme.of(context).textTheme;
     final code = _code.text;
     final sy = AppSession.countryCode == '+963';
-    final mm = '0:${_seconds.toString().padLeft(2, '0')}';
+    final mm = '${_seconds ~/ 60}:${(_seconds % 60).toString().padLeft(2, '0')}';
     return AuthLayout(
       children: [
         const SizedBox(height: 4),
@@ -107,7 +163,7 @@ class _VerifyScreenState extends State<VerifyScreen> {
         const SizedBox(height: 14),
         const AuthTitle(
           'أدخل رمز التحقق',
-          'أرسلنا رمزاً من 6 أرقام عبر بوت RasilVerifyBot@ على تيليغرام إلى الرقم',
+          'افتح بوت RasilVerifyBot@ على تيليغرام، واضغط «مشاركة رقمي»، ثم أدخل الرمز الذي يصلك للرقم',
         ),
         const SizedBox(height: 4),
         Text(
@@ -116,7 +172,15 @@ class _VerifyScreenState extends State<VerifyScreen> {
           textDirection: TextDirection.ltr,
           style: t.titleMedium?.copyWith(color: const Color(0xFF9A6418), fontSize: 18),
         ),
-        const SizedBox(height: 22),
+        const SizedBox(height: 14),
+        RasilButton(
+          label: 'فتح تيليغرام',
+          icon: Icons.send_rounded,
+          kind: RasilButtonKind.blue,
+          height: 48,
+          onPressed: _busy ? null : _openBot,
+        ),
+        const SizedBox(height: 18),
         GestureDetector(
           onTap: () => _focus.requestFocus(),
           child: Stack(
@@ -144,7 +208,7 @@ class _VerifyScreenState extends State<VerifyScreen> {
                   child: TextField(
                     controller: _code,
                     focusNode: _focus,
-                    enabled: !_locked,
+                    enabled: !_locked && !_busy,
                     autofocus: true,
                     showCursor: false,
                     keyboardType: TextInputType.number,
@@ -172,10 +236,7 @@ class _VerifyScreenState extends State<VerifyScreen> {
                   style: t.bodyMedium?.copyWith(color: RasilPalette.navy))
             else
               GestureDetector(
-                onTap: () {
-                  _startTimer();
-                  showRasilSnack(context, 'تم إرسال رمز جديد');
-                },
+                onTap: _busy ? null : _resend,
                 child: Text('أعد الإرسال',
                     style: t.titleSmall?.copyWith(color: RasilPalette.blueDeep)),
               ),
@@ -188,7 +249,9 @@ class _VerifyScreenState extends State<VerifyScreen> {
             borderRadius: BorderRadius.circular(16),
             onTap: () => showRasilSnack(
               context,
-              sy ? 'تم إرسال الرمز برسالة نصية' : 'الرسالة النصية متاحة لأرقام سوريا فقط',
+              sy
+                  ? 'التحقق بالرسالة النصية سيتوفر قريباً. استخدم تيليغرام حالياً.'
+                  : 'الرسالة النصية متاحة لأرقام سوريا فقط',
             ),
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 6),
@@ -220,7 +283,7 @@ class _VerifyScreenState extends State<VerifyScreen> {
             ),
             child: Text(
               _locked
-                  ? 'تم إيقاف المحاولات مؤقتاً، حاول لاحقاً'
+                  ? (_lockMessage ?? 'تم إيقاف المحاولات مؤقتاً، حاول لاحقاً')
                   : _error
                       ? 'الرمز غير صحيح. المحاولات المتبقية: $_left'
                       : 'المحاولات المتبقية: $_left',
@@ -233,8 +296,8 @@ class _VerifyScreenState extends State<VerifyScreen> {
         const Spacer(),
         const SizedBox(height: 20),
         RasilButton(
-          label: 'تأكيد',
-          onPressed: code.length == 6 && !_locked ? _submit : null,
+          label: _busy ? 'جارٍ التحقق…' : 'تأكيد',
+          onPressed: code.length == 6 && !_locked && !_busy ? _submit : null,
         ),
         const LockNote('رسائلك مشفّرة ولا يراها أحد غيرك.'),
       ],

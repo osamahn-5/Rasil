@@ -1,10 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
+import 'data/session.dart';
 import 'screens/auth/splash_screen.dart';
+import 'screens/home/home_shell.dart';
 import 'theme/rasil_theme.dart';
 
-void main() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await AppSession.load();
   runApp(const RasilApp());
 }
 
@@ -24,7 +28,8 @@ class RasilApp extends StatelessWidget {
         GlobalCupertinoLocalizations.delegate,
       ],
       theme: RasilTheme.light(),
-      home: const SplashScreen(),
+      // إذا مسجّل من قبل، منفوت عالمحادثات مباشرة
+      home: AppSession.isRegistered ? const HomeShell() : const SplashScreen(),
     );
   }
 }

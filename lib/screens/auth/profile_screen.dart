@@ -23,13 +23,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
     super.dispose();
   }
 
-  void _done() {
+  Future<void> _done() async {
     final n = _name.text.trim();
     if (n.isEmpty) {
       showRasilSnack(context, 'اكتب اسمك أولاً');
       return;
     }
     AppSession.name = n;
+    await AppSession.save();
+    if (!mounted) return;
     goHome(context);
   }
 
@@ -37,6 +39,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     return AuthLayout(
+      back: false,
       children: [
         const SizedBox(height: 18),
         const AuthTitle(

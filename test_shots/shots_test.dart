@@ -12,6 +12,7 @@ import 'package:rasil/screens/auth/register_screen.dart';
 import 'package:rasil/screens/auth/splash_screen.dart';
 import 'package:rasil/screens/auth/verify_screen.dart';
 import 'package:rasil/screens/chat/chat_screen.dart';
+import 'package:rasil/services/register_api.dart';
 import 'package:rasil/screens/home/home_shell.dart';
 import 'package:rasil/screens/more/contact_info_screen.dart';
 import 'package:rasil/screens/more/requests_screen.dart';
@@ -83,7 +84,17 @@ void main() {
 
   testWidgets('01 splash', (t) => _shot(t, '01_splash', const SplashScreen()));
   testWidgets('02 register', (t) => _shot(t, '02_register', const RegisterScreen()));
-  testWidgets('03 verify', (t) => _shot(t, '03_verify', const VerifyScreen()));
+  testWidgets('03 verify', (t) => _shot(
+        t,
+        '03_verify',
+        const VerifyScreen(
+          start: RegisterStart(
+            sessionId: 'preview-session-0000',
+            botUrl: 'https://t.me/RasilVerifyBot',
+            phone: '+963900000000',
+          ),
+        ),
+      )));
   testWidgets('04 profile', (t) => _shot(t, '04_profile', const ProfileScreen()));
   testWidgets('05 chats', (t) => _shot(t, '05_chats', const HomeShell()));
   testWidgets('06 newchat', (t) => _shot(t, '06_newchat', const HomeShell(), act: (t) async {

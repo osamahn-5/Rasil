@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../data/session.dart';
+import '../../services/device.dart';
+import '../../services/register_api.dart';
 import '../../theme/rasil_palette.dart';
 import '../../theme/rasil_widgets.dart';
 import '../../widgets/common.dart';
@@ -29,6 +31,7 @@ class RegisterScreen extends StatefulWidget {
 class _RegisterScreenState extends State<RegisterScreen> {
   final _phone = TextEditingController();
   String _code = '+963';
+  bool _busy = false;
 
   @override
   void dispose() {
@@ -63,17 +66,34 @@ class _RegisterScreenState extends State<RegisterScreen> {
     if (picked != null) setState(() => _code = picked);
   }
 
-  void _next() {
-    final digits = _phone.text.replaceAll(RegExp(r'\D'), '');
+  Future<void> _next() async {
+    if (_busy) return;
+    // الصفر بأول الرقم المحلي (0933...) ما بينكتب مع رمز الدولة
+    final digits = _phone.text.replaceAll(RegExp(r'\D'), '').replaceFirst(RegExp(r'^0+'), '');
     if (digits.length < 6) {
       showRasilSnack(context, 'أدخل رقم هاتفك');
       return;
     }
-    AppSession.countryCode = _code;
-    AppSession.phone = _phone.text.trim();
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => const VerifyScreen()),
-    );
+    FocusScope.of(context).unfocus();
+    setState(() => _busy = true);
+    try {
+      final id = await deviceId();
+      final start = await startRegistration(phone: '$_code$digits', deviceId: id);
+      AppSession.countryCode = _code;
+      AppSession.phone = digits;
+      if (!mounted) return;
+      // منفتح البوت مباشرة، ومنروح لشاشة الرمز
+      final opened = await openTelegram(start.botUrl);
+      if (!mounted) return;
+      if (!opened) showRasilSnack(context, 'تعذّر فتح تيليغرام. تأكد أنه مثبّت على جهازك.');
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(builder: (_) => VerifyScreen(start: start)),
+      );
+    } on RegisterError catch (e) {
+      if (mounted) showRasilSnack(context, e.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   @override
@@ -146,7 +166,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
         ),
         const Spacer(),
         const SizedBox(height: 20),
-        RasilButton(label: 'متابعة', onPressed: _next),
+        RasilButton(
+          label: _busy ? 'جارٍ الإرسال…' : 'متابعة',
+          onPressed: _busy ? null : _next,
+        ),
         const LockNote('عدد المحاولات محدود حفاظاً على الخدمة.'),
       ],
     );

@@ -151,6 +151,17 @@ async function ipAllowed(env, request) {
   }
 }
 
+/** حد رسائل البوت لكل محادثة تيليغرام. */
+async function chatAllowed(env, chatId) {
+  if (!env.BOT_LIMIT) return true;
+  try {
+    const { success } = await env.BOT_LIMIT.limit({ key: 'chat:' + chatId });
+    return success;
+  } catch {
+    return true;
+  }
+}
+
 async function cleanup(env) {
   const t = now();
   await env.DB.batch([
@@ -205,23 +216,28 @@ export async function telegramWebhook(request, env) {
   const got = request.headers.get('x-telegram-bot-api-secret-token') || '';
   if (!safeEqual(got, await webhookSecret(env))) return new Response('no', { status: 401 });
 
+  // تيليغرام بيستنى 200 دايماً، وإلا بيرجع يبعت نفس الرسالة.
+  // كل شي ما إلو قيمة منسكت عنه: ما منرد، وما منفتح قاعدة البيانات.
+  const OK = new Response('ok');
+  if (Number(request.headers.get('content-length') || 0) > 16 * 1024) return OK;
   const update = await request.json().catch(() => null);
   const msg = update?.message;
-  // تيليغرام بيستنى 200 دايماً، وإلا بيرجع يبعت نفس الرسالة
-  if (!msg || msg.chat?.type !== 'private') return new Response('ok');
+  if (!msg || msg.chat?.type !== 'private' || msg.from?.is_bot) return OK;
   const chatId = msg.chat.id;
 
+  // منفهم بس شغلتين: «/start» ومشاركة الرقم. غير هيك سكوت.
+  const isContact = !!msg.contact;
+  const isStart = typeof msg.text === 'string' && /^\/start(\s|$)/.test(msg.text);
+  if (!isContact && !isStart) return OK;
+
+  // حد لكل محادثة: ٥ رسائل بالدقيقة، وبعدها سكوت (كلاود فلير بيعدّ بالذاكرة، ببلاش)
+  if (!(await chatAllowed(env, chatId))) return OK;
+
   try {
-    if (msg.contact) {
+    if (isContact) {
       await onContact(env, msg, chatId);
-    } else if (typeof msg.text === 'string' && msg.text.startsWith('/start')) {
-      await onStart(env, msg.text.slice(6).trim(), chatId);
     } else {
-      await say(
-        env,
-        chatId,
-        'مرحباً بك في بوت التحقق من رَسيل.\nلبدء التحقق، افتح تطبيق رَسيل واكتب رقمك، ثم اضغط «فتح تيليغرام».',
-      );
+      await onStart(env, msg.text.slice(6).trim(), chatId);
     }
   } catch (e) {
     await say(env, chatId, 'حدث خطأ مؤقت. يرجى المحاولة مرة أخرى بعد قليل.').catch(() => {});
@@ -262,7 +278,7 @@ async function onContact(env, msg, chatId) {
     return;
   }
   const s = await env.DB.prepare(
-    `SELECT id, phone, created_at FROM verify_sessions
+    `SELECT id, phone, created_at, code_at FROM verify_sessions
      WHERE tg_chat_id = ? AND verified_at IS NULL
      ORDER BY created_at DESC LIMIT 1`,
   )
@@ -272,6 +288,8 @@ async function onContact(env, msg, chatId) {
     await say(env, chatId, 'لا يوجد طلب تحقق حالي. ارجع إلى التطبيق واطلب رابطاً جديداً.', NO_KEYBOARD);
     return;
   }
+  // إذا انبعتله رمز من أقل من دقيقة، ما منبعت غيره (سكوت)
+  if (s.code_at && s.code_at + 60 > now()) return;
   const shared = normalizePhone(String(c.phone_number || ''));
   if (shared !== s.phone) {
     await say(

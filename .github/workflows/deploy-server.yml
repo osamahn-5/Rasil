@@ -45,6 +45,24 @@ jobs:
             echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
 
+      # حماية: منتأكد إنو الحساب هو حساب رَسيل (نطاقه rasil-app) قبل أي شي
+      - name: تأكد إنو الحساب هو حساب رَسيل
+        if: steps.secrets.outputs.ready == 'true'
+        run: |
+          API=https://api.cloudflare.com/client/v4
+          AUTH="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
+          echo "الحسابات يلي المفتاح بيوصلها:"
+          curl -s -H "$AUTH" "$API/accounts" | jq -r '.result[]?.name'
+          echo "فحص المفتاح:"
+          curl -s -H "$AUTH" "$API/user/tokens/verify" | jq -c '{success, status: .result.status, errors}'
+          SUB=$(curl -s -H "$AUTH" "$API/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/subdomain" | jq -r '.result.subdomain // "?"')
+          echo "نطاق Workers للحساب المختار: $SUB"
+          if [ "$SUB" != "rasil-app" ]; then
+            echo "❌ هاد مو حساب رَسيل، أو المفتاح ما عنده صلاحية Workers عليه. ما رح نكمّل."
+            exit 1
+          fi
+          echo "✅ الحساب صح"
+
       # أول مرة بس: بيعمل قاعدة البيانات rasil-db. وبعدين بيجيب رقمها
       - name: جهّز قاعدة البيانات
         if: steps.secrets.outputs.ready == 'true'

@@ -75,10 +75,11 @@ jobs:
           get_id() { $WRANGLER d1 list --json | jq -r '.[] | select(.name=="rasil-db") | .uuid'; }
           ID=$(get_id)
           if [ -n "$ID" ] && [ "${{ inputs.reset_db }}" = "true" ]; then
-            N=$($WRANGLER d1 execute rasil-db --remote --json --command "SELECT COUNT(*) AS n FROM accounts" 2>/dev/null | jq -r '.[0].results[0].n // 0')
+            sed -i "s/__D1_ID__/$ID/" wrangler.jsonc
+            N=$($WRANGLER d1 execute rasil-db --remote --json --command "SELECT COUNT(*) AS n FROM accounts" 2>/dev/null | jq -r 'if type=="array" then (.[0].results[0].n // 0) else "error" end')
+            echo "عدد الحسابات: $N"
             if [ "$N" = "0" ]; then
               echo "القاعدة فاضية: عم نمسحها ونعملها من جديد"
-              sed -i "s/__D1_ID__/$ID/" wrangler.jsonc
               $WRANGLER d1 delete rasil-db -y
               git checkout wrangler.jsonc
               ID=""

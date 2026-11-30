@@ -5,5 +5,22 @@
   "compatibility_date": "2026-11-01",
   "workers_dev": true,
   // ما في سجلات للطلبات (أقل تسجيل ممكن)
-  "observability": { "enabled": false }
+  "observability": { "enabled": false },
+
+  // قاعدة البيانات: الحسابات والمفاتيح العامة والحدود.
+  // رقم القاعدة بيتحط تلقائياً وقت الرفع من GitHub (مكان __D1_ID__).
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "rasil-db",
+      "database_id": "__D1_ID__",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  // صندوق بريد لكل مستخدم (Durable Object بقاعدة SQLite، مجاني)
+  "durable_objects": {
+    "bindings": [{ "name": "MAILBOX", "class_name": "Mailbox" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Mailbox"] }]
 }

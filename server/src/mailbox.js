@@ -1,0 +1,97 @@
+// صندوق بريد رَسيل: واحد لكل مستخدم (Durable Object).
+// الرسائل بتقعد هون مشفّرة لحد ما يستلمها صاحبها، وبعدها بتنمسح فوراً.
+// يلي ما بتوصل بتنمسح لحالها بعد ٣٠ يوم.
+// الترتيب مضمون: كل رسالة بتاخد رقم تسلسلي (seq) حسب وقت وصولها.
+
+import { DurableObject } from 'cloudflare:workers';
+
+const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // ٣٠ يوم
+const CLEANUP_EVERY_MS = 24 * 60 * 60 * 1000; // تنظيف مرة باليوم
+const MAX_BODY_BYTES = 64 * 1024; // رسالة نصية مشفّرة ما بتوصل لهالحجم
+
+export class Mailbox extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS messages (
+        seq     INTEGER PRIMARY KEY AUTOINCREMENT,
+        id      TEXT NOT NULL UNIQUE,   -- الرقم الفريد يلي عطاه المرسل
+        body    BLOB NOT NULL,          -- الرسالة مشفّرة (السيرفر ما بيقدر يقراها)
+        created INTEGER NOT NULL
+      )
+    `);
+  }
+
+  /** بيحط رسالة بالصندوق. إذا نفس الرقم الفريد موجود، ما بتتكرر. */
+  async put(id, body) {
+    if (typeof id !== 'string' || id.length < 8 || id.length > 64) {
+      throw new Error('bad_id');
+    }
+    const bytes = body instanceof Uint8Array ? body : new Uint8Array(body);
+    if (bytes.byteLength === 0 || bytes.byteLength > MAX_BODY_BYTES) {
+      throw new Error('bad_body');
+    }
+    const cursor = this.sql.exec(
+      'INSERT OR IGNORE INTO messages (id, body, created) VALUES (?, ?, ?)',
+      id,
+      bytes,
+      Date.now(),
+    );
+    await this.#ensureAlarm();
+    return { stored: cursor.rowsWritten > 0 };
+  }
+
+  /** بيجيب الرسائل يلي ناطرة، بالترتيب. */
+  async list(limit = 100) {
+    const n = Math.max(1, Math.min(500, Number(limit) || 100));
+    return this.sql
+      .exec('SELECT seq, id, body FROM messages ORDER BY seq LIMIT ?', n)
+      .toArray()
+      .map((r) => ({ seq: r.seq, id: r.id, body: new Uint8Array(r.body) }));
+  }
+
+  /** صاحب الصندوق أكّد إنو استلمها: منمسحها فوراً. */
+  async ack(ids) {
+    if (!Array.isArray(ids)) return { removed: 0 };
+    let removed = 0;
+    for (const id of ids.slice(0, 500)) {
+      removed += this.sql.exec('DELETE FROM messages WHERE id = ?', String(id)).rowsWritten;
+    }
+    return { removed };
+  }
+
+  /** المرسل حذف رسالة لسا ما وصلت: منشيلها من الصندوق. */
+  async remove(id) {
+    return { removed: this.sql.exec('DELETE FROM messages WHERE id = ?', String(id)).rowsWritten };
+  }
+
+  /** عدد الرسائل الناطرة. */
+  async count() {
+    return this.sql.exec('SELECT COUNT(*) AS n FROM messages').one().n;
+  }
+
+  /** فحص سريع للسيرفر: بيحط رسالة وهمية، بيقراها، وبيمسحها. */
+  async selfTest() {
+    const id = 'health-' + crypto.randomUUID();
+    await this.put(id, new Uint8Array([1, 2, 3]));
+    const found = (await this.list(500)).some((m) => m.id === id);
+    const { removed } = await this.ack([id]);
+    return found && removed === 1;
+  }
+
+  /** التنظيف اليومي: مسح يلي صارلها أكتر من ٣٠ يوم. */
+  async alarm() {
+    this.sql.exec('DELETE FROM messages WHERE created < ?', Date.now() - MAX_AGE_MS);
+    const left = this.sql.exec('SELECT COUNT(*) AS n FROM messages').one().n;
+    if (left > 0) {
+      await this.ctx.storage.setAlarm(Date.now() + CLEANUP_EVERY_MS);
+    }
+  }
+
+  async #ensureAlarm() {
+    if ((await this.ctx.storage.getAlarm()) === null) {
+      await this.ctx.storage.setAlarm(Date.now() + CLEANUP_EVERY_MS);
+    }
+  }
+}

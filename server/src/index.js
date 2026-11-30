@@ -1,8 +1,10 @@
 // سيرفر رَسيل (Cloudflare Worker)
-// المرحلة ٠: سيرفر تجريبي بيرد إنه شغّال.
-// قاعدة: ما منسجّل عناوين IP ولا أي شي عن المستخدمين.
+// المرحلة ١.٢: الأساس (قاعدة البيانات + صناديق البريد).
+// قاعدة: ما منسجّل عناوين IP ولا محتوى ولا مين حكى مع مين.
 
-const VERSION = '0.0.1';
+export { Mailbox } from './mailbox.js';
+
+const VERSION = '0.1.0';
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -14,18 +16,46 @@ function json(data, status = 200) {
   });
 }
 
+/** بيتأكد إنو قاعدة البيانات شغّالة وجداولها موجودة. */
+async function checkDb(env) {
+  try {
+    const row = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('accounts','signed_prekeys','kyber_prekeys','one_time_prekeys','verify_sessions','rate_limits','stats_daily')",
+    ).first();
+    return row?.n === 7;
+  } catch {
+    return false;
+  }
+}
+
+/** بيتأكد إنو صناديق البريد شغّالة (صندوق تجريبي خاص بالفحص). */
+async function checkMailbox(env) {
+  try {
+    const box = env.MAILBOX.get(env.MAILBOX.idFromName('__health__'));
+    return await box.selfTest();
+  } catch {
+    return false;
+  }
+}
+
 export default {
-  async fetch(request) {
+  async fetch(request, env) {
     const url = new URL(request.url);
 
     if (request.method === 'GET' && url.pathname === '/health') {
-      return json({
-        ok: true,
-        name: 'rasil',
-        message: 'أهلاً من سيرفر رَسيل',
-        version: VERSION,
-        time: new Date().toISOString(),
-      });
+      const [db, mailbox] = await Promise.all([checkDb(env), checkMailbox(env)]);
+      return json(
+        {
+          ok: db && mailbox,
+          name: 'rasil',
+          message: 'أهلاً من سيرفر رَسيل',
+          version: VERSION,
+          db,
+          mailbox,
+          time: new Date().toISOString(),
+        },
+        db && mailbox ? 200 : 503,
+      );
     }
 
     return json({ ok: false, error: 'not_found' }, 404);

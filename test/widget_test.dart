@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:rasil/data/session.dart';
 import 'package:rasil/main.dart';
+import 'package:rasil/screens/auth/verify_screen.dart';
+import 'package:rasil/services/register_api.dart';
 
 void _phone(WidgetTester tester) {
   tester.view.physicalSize = const Size(1080, 2340);
@@ -10,31 +13,52 @@ void _phone(WidgetTester tester) {
 }
 
 void main() {
-  testWidgets('التسجيل كامل لحد الدردشات', (tester) async {
+  testWidgets('شاشات التسجيل بدون زر تخطي', (tester) async {
     _phone(tester);
+    AppSession.verifiedPhone = '';
+    AppSession.name = '';
     await tester.pumpWidget(const RasilApp());
     await tester.pump();
+    expect(find.text('تخطي'), findsNothing);
     await tester.tap(find.text('ابدأ تجربة التواصل'));
     await tester.pumpAndSettle();
     expect(find.text('أهلاً بك'), findsOneWidget);
-    await tester.enterText(find.byType(TextField), '933123456');
+    expect(find.text('تخطي'), findsNothing);
+    // رقم قصير: ما بيحكي مع السيرفر
+    await tester.enterText(find.byType(TextField), '12');
     await tester.tap(find.text('متابعة'));
-    await tester.pumpAndSettle();
-    expect(find.text('أدخل رمز التحقق'), findsOneWidget);
-    await tester.enterText(find.byType(TextField), '123456');
-    await tester.pumpAndSettle();
-    expect(find.text('أنشئ ملفك الشخصي'), findsOneWidget);
-    await tester.enterText(find.byType(TextField), 'سامر');
-    await tester.tap(find.text('ابدأ'));
-    await tester.pumpAndSettle();
-    expect(find.text('أبو خالد'), findsWidgets);
+    await tester.pump();
+    expect(find.text('أدخل رقم هاتفك'), findsOneWidget);
   });
 
-  testWidgets('تخطي، فتح محادثة وإرسال رسالة، والتنقل', (tester) async {
+  testWidgets('شاشة التحقق فيها زر فتح تيليغرام', (tester) async {
     _phone(tester);
-    await tester.pumpWidget(const RasilApp());
+    await tester.pumpWidget(
+      MaterialApp(
+        home: const VerifyScreen(
+          start: RegisterStart(
+            sessionId: 'test-session-000000',
+            botUrl: 'https://t.me/RasilVerifyBot',
+            phone: '+963933123456',
+          ),
+        ),
+      ),
+    );
     await tester.pump();
-    await tester.tap(find.text('تخطي'));
+    expect(find.text('أدخل رمز التحقق'), findsOneWidget);
+    expect(find.text('فتح تيليغرام'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 61));
+  });
+
+  testWidgets('مسجّل: فتح محادثة وإرسال رسالة، والتنقل', (tester) async {
+    _phone(tester);
+    AppSession.verifiedPhone = '+963933123456';
+    AppSession.name = 'سامر';
+    addTearDown(() {
+      AppSession.verifiedPhone = '';
+      AppSession.name = '';
+    });
+    await tester.pumpWidget(const RasilApp());
     await tester.pumpAndSettle();
     await tester.tap(find.text('أبو خالد').first);
     await tester.pumpAndSettle();

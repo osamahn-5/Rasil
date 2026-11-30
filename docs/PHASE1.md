@@ -67,7 +67,7 @@
 - قاعدة بيانات SQLCipher على الموبايل، ومفتاحها بـ Keystore.
 - **بتنجح إذا:** بتسكّر التطبيق وبتفتحه وبيضل مسجّل. **النموذج:** Opus.
 
-**١.٤أ السيرفر: عمل الحساب** (`server/src/account.js` + `0003_accounts.sql`):
+**١.٤أ السيرفر: عمل الحساب ✅** (`server/src/account.js` + `0003_accounts.sql`):
 - `POST /v1/account/create` ‏{ticket, auth_secret, registration_id, identity_key, signed_prekey, kyber_last_resort, one_time_prekeys} (المفاتيح base64).
 - التذكرة بتنستعمل **مرة وحدة** (بتنمسح قبل أي كتابة)، وكل مفتاح بينفحص حجمه ونوعه (EC: ٣٣ بايت أولها 0x05، التوقيع ٦٤، Kyber1024: ١٥٦٩).
 - «كلمة سر الجهاز»: الموبايل بيولّدها (٣٢ بايت عشوائية)، السيرفر بيخزّنها hash بس. الطلبات الجاية: `Authorization: Basic base64(account_id:secret)`.

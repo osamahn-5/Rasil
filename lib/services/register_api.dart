@@ -63,6 +63,9 @@ RegisterError _errorFrom(Map<String, dynamic> data) {
     'code_not_sent' =>
       'لم يُرسَل الرمز بعد. افتح تيليغرام واضغط «مشاركة رقمي» أولاً.',
     'bad_code' => 'أدخل الرمز المكوّن من 6 أرقام.',
+    'ticket_expired' => 'انتهت صلاحية التحقق. أعد إدخال رقمك للتحقق من جديد.',
+    'create_limit' => 'تجاوزت عدد مرات إنشاء الحساب لهذا الرقم اليوم. حاول بعد ${_minutes(after)}.',
+    'keys' => 'تعذّر إنشاء مفاتيح التشفير على هذا الجهاز.',
     _ => 'حدث خطأ غير متوقع. حاول مجدداً.',
   };
   return RegisterError(code, msg, attemptsLeft: left);
@@ -115,4 +118,14 @@ Future<RegisterVerified> verifyCode({
 }) async {
   final d = await _post('/v1/register/verify', {'session_id': sessionId, 'code': code});
   return RegisterVerified(phone: d['phone'] as String, ticket: d['ticket'] as String);
+}
+
+/// بيعمل الحساب بالسيرفر: بيبعت التذكرة والمفاتيح العامة بس.
+/// بيرجّع رقم الحساب.
+Future<String> createAccount({
+  required String ticket,
+  required Map<String, dynamic> keys,
+}) async {
+  final d = await _post('/v1/account/create', {...keys, 'ticket': ticket});
+  return d['account_id'] as String;
 }

@@ -54,7 +54,9 @@ void main() {
     _phone(tester);
     AppSession.verifiedPhone = '+963933123456';
     AppSession.name = 'سامر';
+    AppSession.accountId = '00000000-0000-4000-8000-000000000000';
     addTearDown(() {
+      AppSession.accountId = '';
       AppSession.verifiedPhone = '';
       AppSession.name = '';
     });

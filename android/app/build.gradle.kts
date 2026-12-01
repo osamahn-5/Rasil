@@ -44,7 +44,8 @@ android {
 
     defaultConfig {
         applicationId = "app.rasil"
-        minSdk = flutter.minSdkVersion
+        // SQLCipher وKeystore (AES-GCM) بيحتاجوا أندرويد ٦ (API 23) أو أحدث
+        minSdk = maxOf(flutter.minSdkVersion, 23)
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
@@ -89,5 +90,8 @@ flutter {
 dependencies {
     // libsignal الرسمي من Signal (نفس يلي بيستعمله تطبيق سيغنال)
     implementation("org.signal:libsignal-android:0.108.6")
+    // قاعدة بيانات مشفّرة بالكامل على الموبايل (SQLCipher)
+    implementation("net.zetetic:sqlcipher-android:4.18.0@aar")
+    implementation("androidx.sqlite:sqlite:2.7.0")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 }

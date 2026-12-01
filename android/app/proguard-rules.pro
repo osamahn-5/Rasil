@@ -4,3 +4,8 @@
 -keep interface org.signal.libsignal.** { *; }
 -keepclassmembers class * implements org.signal.libsignal.** { *; }
 -keep class kotlin.Pair { *; }
+
+# SQLCipher: الكود الأصلي بينادي دوال Java بأسمائها كمان
+-keep,includedescriptorclasses class net.zetetic.database.** { *; }
+-keep,includedescriptorclasses interface net.zetetic.database.** { *; }
+-dontwarn net.zetetic.database.**

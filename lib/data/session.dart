@@ -1,60 +1,93 @@
-import 'dart:convert';
 import 'dart:io';
+
+import 'package:flutter/services.dart';
 
 import '../services/device.dart';
 
 /// بيانات الجلسة الحالية.
 ///
-/// مؤقتاً (لحد الخطوة ١.٤) منحفظ الرقم والاسم بملف بمجلد التطبيق الخاص،
-/// لحتى ما تضطر تسجّل كل ما تفتح التطبيق. بـ ١.٤ بتنتقل لقاعدة مشفّرة (SQLCipher).
+/// من الخطوة ١.٤: كل شي محفوظ بالخزنة المشفّرة على الموبايل (SQLCipher،
+/// ومفتاحها بـ Android Keystore). هون بس نسخة بالذاكرة للشاشات.
 class AppSession {
+  static const _vault = MethodChannel('app.rasil/vault');
+
   static String name = '';
   static String countryCode = '+963';
   static String phone = '';
 
-  /// تذكرة التسجيل من السيرفر (بتنستعمل بـ ١.٤ لعمل الحساب).
+  /// تذكرة التسجيل من السيرفر (لحد ما ينعمل الحساب).
   static String ticket = '';
 
   /// الرقم الكامل بعد التحقق (+963...)، أو فاضي.
   static String verifiedPhone = '';
 
-  static bool get isRegistered => verifiedPhone.isNotEmpty && name.isNotEmpty;
+  /// رقم الحساب بالسيرفر (بعد ما ينعمل الحساب).
+  static String accountId = '';
+
+  static bool get isRegistered =>
+      accountId.isNotEmpty && verifiedPhone.isNotEmpty && name.isNotEmpty;
 
   static String get fullPhone {
     if (verifiedPhone.isNotEmpty) return verifiedPhone;
     return phone.isEmpty ? '$countryCode 9XX XXX XXX' : '$countryCode $phone';
   }
 
-  static Future<File?> _file() async {
-    final dir = await filesDir();
-    return dir == null ? null : File('$dir/session.json');
-  }
-
-  /// بيقرا الجلسة المحفوظة (وقت فتح التطبيق).
+  /// بيقرا الجلسة من الخزنة (وقت فتح التطبيق).
   static Future<void> load() async {
+    await _removeOldFile();
     try {
-      final f = await _file();
-      if (f == null || !await f.exists()) return;
-      final d = jsonDecode(await f.readAsString());
-      if (d is! Map) return;
-      verifiedPhone = (d['phone'] ?? '').toString();
-      name = (d['name'] ?? '').toString();
-      ticket = (d['ticket'] ?? '').toString();
+      final s = await _vault.invokeMapMethod<String, dynamic>('state');
+      if (s == null) return;
+      verifiedPhone = (s['phone'] ?? '').toString();
+      name = (s['name'] ?? '').toString();
+      ticket = (s['ticket'] ?? '').toString();
+      accountId = (s['account_id'] ?? '').toString();
     } catch (_) {
-      // ملف خربان: منبلّش من جديد
+      // ما في خزنة (مثلاً بالفحص على الكمبيوتر): منبلّش فاضيين
     }
   }
 
-  /// بيحفظ الجلسة.
-  static Future<void> save() async {
+  /// بعد ما الرمز طلع صح: منحفظ الرقم والتذكرة لحد ما ينعمل الحساب.
+  static Future<void> setPending(String phone, String newTicket) async {
+    verifiedPhone = phone;
+    ticket = newTicket;
+    accountId = '';
+    await _vault.invokeMethod<bool>('setPending', {'phone': phone, 'ticket': newTicket});
+  }
+
+  /// بيولّد المفاتيح ويحفظ الخاصة منها بالخزنة. بيرجّع العامة (للسيرفر).
+  static Future<Map<String, dynamic>> prepareKeys() async {
+    final keys = await _vault.invokeMapMethod<String, dynamic>('prepareKeys');
+    if (keys == null) throw StateError('no_keys');
+    return keys;
+  }
+
+  /// السيرفر عمل الحساب.
+  static Future<void> finish(String newAccountId, String newName) async {
+    await _vault.invokeMethod<bool>('finish', {'account_id': newAccountId, 'name': newName});
+    accountId = newAccountId;
+    name = newName;
+    ticket = '';
+  }
+
+  /// بيمسح كل شي (لنسجّل من جديد).
+  static Future<void> reset() async {
     try {
-      final f = await _file();
-      if (f == null) return;
-      await f.writeAsString(jsonEncode({
-        'phone': verifiedPhone,
-        'name': name,
-        'ticket': ticket,
-      }));
+      await _vault.invokeMethod<bool>('reset');
+    } catch (_) {}
+    name = '';
+    ticket = '';
+    verifiedPhone = '';
+    accountId = '';
+  }
+
+  /// ملف الجلسة القديم (قبل ١.٤) كان غير مشفّر: منمسحه.
+  static Future<void> _removeOldFile() async {
+    try {
+      final dir = await filesDir();
+      if (dir == null) return;
+      final f = File('$dir/session.json');
+      if (await f.exists()) await f.delete();
     } catch (_) {}
   }
 }

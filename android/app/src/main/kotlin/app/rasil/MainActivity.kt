@@ -20,10 +20,66 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "selfTest" -> worker.execute {
-                        val out = CryptoCheck.run()
+                        val out = CryptoCheck.run().toMutableMap()
+                        // فحص الخزنة المشفّرة على الموبايل (١.٤)
+                        @Suppress("UNCHECKED_CAST")
+                        val steps = (out["steps"] as List<String>).toMutableList()
+                        var ok = out["ok"] == true
+                        for ((good, text) in Vault.check(applicationContext)) {
+                            steps.add(text)
+                            if (!good) ok = false
+                        }
+                        out["steps"] = steps
+                        out["ok"] = ok
                         runOnUiThread { result.success(out) }
                     }
                     else -> result.notImplemented()
+                }
+            }
+
+        // الخزنة المشفّرة: المفاتيح الخاصة وبيانات الحساب (١.٤).
+        // كل شي بخيط لحالو، والأخطاء بترجع لفلاتر برمز مفهوم.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.rasil/vault")
+            .setMethodCallHandler { call, result ->
+                val ctx = applicationContext
+                worker.execute {
+                    try {
+                        val out: Any? = when (call.method) {
+                            "state" -> Vault.state(ctx)
+                            "setPending" -> {
+                                Vault.setPending(
+                                    ctx,
+                                    call.argument<String>("phone") ?: "",
+                                    call.argument<String>("ticket") ?: "",
+                                )
+                                true
+                            }
+                            "prepareKeys" -> Vault.prepareKeys(ctx)
+                            "finish" -> {
+                                Vault.finish(
+                                    ctx,
+                                    call.argument<String>("account_id") ?: "",
+                                    call.argument<String>("name") ?: "",
+                                )
+                                true
+                            }
+                            "setName" -> {
+                                Vault.setName(ctx, call.argument<String>("name") ?: "")
+                                true
+                            }
+                            "reset" -> {
+                                Vault.reset(ctx)
+                                true
+                            }
+                            else -> {
+                                runOnUiThread { result.notImplemented() }
+                                return@execute
+                            }
+                        }
+                        runOnUiThread { result.success(out) }
+                    } catch (e: Throwable) {
+                        runOnUiThread { result.error("vault", e.javaClass.simpleName, null) }
+                    }
                 }
             }
 

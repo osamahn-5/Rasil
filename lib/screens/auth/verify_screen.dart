@@ -101,9 +101,7 @@ class _VerifyScreenState extends State<VerifyScreen> {
     setState(() => _busy = true);
     try {
       final ok = await verifyCode(sessionId: _start.sessionId, code: v);
-      AppSession.verifiedPhone = ok.phone;
-      AppSession.ticket = ok.ticket;
-      await AppSession.save();
+      await AppSession.setPending(ok.phone, ok.ticket);
       if (!mounted) return;
       // ما في رجعة لشاشات التسجيل بعد النجاح
       Navigator.of(context).pushAndRemoveUntil(

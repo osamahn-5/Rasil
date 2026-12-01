@@ -34,6 +34,8 @@ export async function openSocket(request, env) {
   const headers = new Headers(request.headers);
   headers.delete('authorization');
   headers.delete('cookie');
+  // رقم الحساب (بعد التأكد منه). منكتبه فوق أي شي بعته الموبايل
+  headers.set('x-rasil-account', who.id);
   const box = env.MAILBOX.get(env.MAILBOX.idFromName(who.id));
   return box.fetch(new Request(request.url, { method: 'GET', headers }));
 }

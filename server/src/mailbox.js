@@ -2,12 +2,43 @@
 // الرسائل بتقعد هون مشفّرة لحد ما يستلمها صاحبها، وبعدها بتنمسح فوراً.
 // يلي ما بتوصل بتنمسح لحالها بعد ٣٠ يوم.
 // الترتيب مضمون: كل رسالة بتاخد رقم تسلسلي (seq) حسب وقت وصولها.
+//
+// ١.٦أ: الإرسال والاستلام عبر الاتصال الدايم (كلها JSON):
+//   موبايل ← سيرفر:  {t:'send', id, to, body}   رسالة مشفّرة لحساب تاني (body = base64)
+//                    {t:'ack', ids:[...]}        استلمت هدول: امسحهن
+//   سيرفر ← موبايل:  {t:'ready', pending}        بعد الاتصال، وبعدها الرسائل الناطرة بالترتيب
+//                    {t:'msg', seq, id, from, body}
+//                    {t:'sent', id} / {t:'error', id, error}
+// السيرفر ما بيعرف شو جوّا الرسالة: نص؟ تأكيد قراءة؟ تعديل؟ كلها body مشفّر.
 
 import { DurableObject } from 'cloudflare:workers';
 
 const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // ٣٠ يوم
 const CLEANUP_EVERY_MS = 24 * 60 * 60 * 1000; // تنظيف مرة باليوم
 const MAX_BODY_BYTES = 64 * 1024; // رسالة نصية مشفّرة ما بتوصل لهالحجم
+const MAX_FRAME = 96 * 1024; // أكبر رسالة JSON عبر الاتصال (base64 بيكبّر الحجم ٣٣٪)
+const SEND_BATCH = 50; // كم رسالة ناطرة منبعت دفعة وحدة
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+function toB64(bytes) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(s);
+}
+
+function fromB64(str) {
+  if (typeof str !== 'string' || str.length === 0 || str.length > MAX_FRAME) return null;
+  try {
+    const bin = atob(str);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  } catch {
+    return null;
+  }
+}
 
 export class Mailbox extends DurableObject {
   constructor(ctx, env) {
@@ -21,6 +52,13 @@ export class Mailbox extends DurableObject {
         created INTEGER NOT NULL
       )
     `);
+    // ١.٦أ: مين بعت الرسالة (رقم حسابه، لحتى الموبايل يعرف بأي جلسة يفكها)
+    try {
+      this.sql.exec('SELECT sender FROM messages LIMIT 0');
+    } catch {
+      this.sql.exec('ALTER TABLE messages ADD COLUMN sender TEXT');
+    }
+    this.sql.exec('CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)');
     // «ping» من الموبايل بيرد عليه كلاود فلير بـ «pong» لحاله، بدون ما يصحّي الصندوق
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }
@@ -40,21 +78,164 @@ export class Mailbox extends DurableObject {
         // مسكّر أصلاً
       }
     }
+    const me = request.headers.get('x-rasil-account') || '';
+    if (!UUID_RE.test(me)) return new Response('no account', { status: 400 });
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     // acceptWebSocket (مو accept): بيخلّي الصندوق ينام والاتصال مفتوح
     this.ctx.acceptWebSocket(server);
+    server.serializeAttachment({ me });
+    this.#setMeta('active', '1');
     const pending = this.sql.exec('SELECT COUNT(*) AS n FROM messages').one().n;
     server.send(JSON.stringify({ t: 'ready', pending }));
+    this.#flush(server);
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  /** رسائل من الموبايل عبر الاتصال (الإرسال والاستلام بيجوا بـ ١.٦). */
+  /**
+   * بيبعت الرسائل الناطرة بالترتيب، يلي لسا ما انبعتت على هالاتصال بس
+   * (منتذكّر آخر رقم تسلسلي انبعت جوّا الاتصال نفسه). دفعة ٥٠، والباقي بعد الـ ack.
+   */
+  #flush(ws) {
+    const att = ws.deserializeAttachment() || {};
+    const last = att.last || 0;
+    const rows = this.sql
+      .exec('SELECT seq, id, sender, body FROM messages WHERE seq > ? ORDER BY seq LIMIT ?', last, SEND_BATCH)
+      .toArray();
+    if (rows.length === 0) return;
+    for (const r of rows) {
+      ws.send(
+        JSON.stringify({
+          t: 'msg',
+          seq: r.seq,
+          id: r.id,
+          from: r.sender,
+          body: toB64(new Uint8Array(r.body)),
+        }),
+      );
+    }
+    ws.serializeAttachment({ ...att, last: rows[rows.length - 1].seq });
+  }
+
+  #socket() {
+    return this.ctx.getWebSockets()[0] || null;
+  }
+
+  #getMeta(k) {
+    const row = this.sql.exec('SELECT v FROM meta WHERE k = ?', k).toArray()[0];
+    return row ? row.v : null;
+  }
+
+  #setMeta(k, v) {
+    if (this.#getMeta(k) !== v) {
+      this.sql.exec('INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)', k, v);
+    }
+  }
+
+  /**
+   * هل هالصندوق لحساب حقيقي؟ (قبل ما نخزّن فيه رسالة من حدا)
+   * أول مرة منسأل قاعدة البيانات (قراءة وحدة) ومنحفظ الجواب هون.
+   */
+  async #isActive(myId) {
+    if (this.#getMeta('active') === '1') return true;
+    const row = await this.env.DB.prepare('SELECT banned FROM accounts WHERE id = ?')
+      .bind(myId)
+      .first();
+    if (!row || row.banned) return false;
+    this.#setMeta('active', '1');
+    return true;
+  }
+
+  /**
+   * رسالة جاية من حساب تاني (من صندوقه، RPC). بتنحفظ بالترتيب،
+   * وإذا صاحب الصندوق متصل هلأ بتوصله فوراً.
+   */
+  async deliver(myId, from, id, body) {
+    if (!UUID_RE.test(myId) || !UUID_RE.test(from)) return { ok: false, error: 'bad_account' };
+    if (!(await this.#isActive(myId))) return { ok: false, error: 'not_on_rasil' };
+    let stored;
+    try {
+      stored = this.#store(id, from, body);
+    } catch (e) {
+      return { ok: false, error: e.message };
+    }
+    await this.#ensureAlarm();
+    const ws = this.#socket();
+    if (ws && stored) {
+      try {
+        this.#flush(ws); // بالترتيب، حتى لو في رسائل أقدم لسا ما انبعتت
+      } catch {
+        // الاتصال مات: الرسالة محفوظة وبتوصل وقت يرجع
+      }
+    }
+    return { ok: true };
+  }
+
+  #store(id, from, body) {
+    if (typeof id !== 'string' || id.length < 8 || id.length > 64) throw new Error('bad_id');
+    if (body.byteLength === 0 || body.byteLength > MAX_BODY_BYTES) throw new Error('bad_body');
+    const cursor = this.sql.exec(
+      'INSERT OR IGNORE INTO messages (id, sender, body, created) VALUES (?, ?, ?, ?)',
+      id,
+      from,
+      body,
+      Date.now(),
+    );
+    return cursor.rowsWritten > 0;
+  }
+
+  async #handle(ws, msg) {
+    const me = ws.deserializeAttachment()?.me;
+    if (!me) return ws.close(1008, 'no_account');
+
+    if (msg.t === 'send') {
+      const id = msg.id;
+      const reply = (r) => ws.send(JSON.stringify(r.ok ? { t: 'sent', id } : { t: 'error', id, error: r.error }));
+      if (typeof id !== 'string' || !UUID_RE.test(id)) return reply({ ok: false, error: 'bad_id' });
+      if (typeof msg.to !== 'string' || !UUID_RE.test(msg.to) || msg.to === me) {
+        return reply({ ok: false, error: 'bad_to' });
+      }
+      if (this.env.SEND_LIMIT) {
+        try {
+          const { success } = await this.env.SEND_LIMIT.limit({ key: 'send:' + me });
+          if (!success) return reply({ ok: false, error: 'too_many_requests' });
+        } catch {
+          // منكمّل
+        }
+      }
+      const body = fromB64(msg.body);
+      if (!body) return reply({ ok: false, error: 'bad_body' });
+      const box = this.env.MAILBOX.get(this.env.MAILBOX.idFromName(msg.to));
+      let r;
+      try {
+        r = await box.deliver(msg.to, me, id, body);
+      } catch {
+        r = { ok: false, error: 'retry' };
+      }
+      return reply(r);
+    }
+
+    if (msg.t === 'ack') {
+      await this.ack(msg.ids);
+      // إذا لسا في رسائل ناطرة ما انبعتت، منبعت الدفعة الجاية
+      this.#flush(ws);
+      return;
+    }
+  }
+
+  /** رسائل من الموبايل عبر الاتصال. */
   async webSocketMessage(ws, message) {
     // أي شي كبير أو مو نص منسكّر الاتصال عليه
-    if (typeof message !== 'string' || message.length > 1024) {
-      ws.close(1009, 'too_big');
+    if (typeof message !== 'string' || message.length > MAX_FRAME) {
+      return ws.close(1009, 'too_big');
     }
+    let msg;
+    try {
+      msg = JSON.parse(message);
+    } catch {
+      return;
+    }
+    if (msg && typeof msg === 'object') await this.#handle(ws, msg);
   }
 
   async webSocketClose(ws, code) {

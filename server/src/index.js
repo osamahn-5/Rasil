@@ -3,14 +3,16 @@
 // المرحلة ١.٣: التسجيل عبر بوت تيليغرام (register.js).
 // المرحلة ١.٤: عمل الحساب ورفع المفاتيح العامة (account.js).
 // المرحلة ١.٥: الاتصال الدايم عبر WebSocket (socket.js).
+// المرحلة ١.٦أ: جلب المفاتيح (keys.js) وتوصيل الرسائل المشفّرة (mailbox.js).
 // قاعدة: ما منسجّل عناوين IP ولا محتوى ولا مين حكى مع مين.
 
 export { Mailbox } from './mailbox.js';
 import { accountCreate } from './account.js';
+import { keysBundle } from './keys.js';
 import { openSocket } from './socket.js';
 import { cleanup, registerStart, registerVerify, setupWebhook, telegramWebhook } from './register.js';
 
-const VERSION = '0.4.0';
+const VERSION = '0.5.0';
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -80,6 +82,8 @@ export default {
           return registerVerify(request, env);
         case '/v1/account/create':
           return accountCreate(request, env);
+        case '/v1/keys/bundle':
+          return keysBundle(request, env);
         case '/tg/webhook':
           return telegramWebhook(request, env);
       }

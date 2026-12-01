@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../data/demo_data.dart';
+import '../../services/connection.dart';
 import '../../theme/rasil_palette.dart';
 import '../../theme/rasil_widgets.dart';
 import '../../widgets/common.dart';
@@ -90,6 +91,7 @@ class _ChatsTabState extends State<ChatsTab> {
             ),
           ),
         ),
+        const ConnectionBadge(),
         SizedBox(
           height: 90,
           child: ListView(
@@ -123,6 +125,60 @@ class _ChatsTabState extends State<ChatsTab> {
             ),
           ),
       ],
+    );
+  }
+}
+
+/// علامة صغيرة تحت الشعار لما ما في اتصال بالسيرفر (١.٥).
+/// لما الاتصال تمام ما بتبيّن أبداً.
+class ConnectionBadge extends StatelessWidget {
+  const ConnectionBadge({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<ConnState>(
+      valueListenable: RasilConnection.instance.state,
+      builder: (context, s, _) {
+        final show = s == ConnState.connecting;
+        return AnimatedSize(
+          duration: const Duration(milliseconds: 200),
+          child: !show
+              ? const SizedBox(width: double.infinity)
+              : Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: RasilPalette.navy.withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const SizedBox(
+                            width: 10,
+                            height: 10,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 1.6,
+                              color: RasilPalette.navy,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            'جارٍ الاتصال…',
+                            style: Theme.of(context)
+                                .textTheme
+                                .bodySmall
+                                ?.copyWith(color: RasilPalette.navy),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+        );
+      },
     );
   }
 }

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../services/connection.dart';
 import '../../theme/rasil_widgets.dart';
 import '../../widgets/common.dart';
 import 'calls_tab.dart';
@@ -17,6 +18,13 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   int _index = 1;
+
+  @override
+  void initState() {
+    super.initState();
+    // الاتصال الدايم بالسيرفر (بيرجع يتصل لحاله إذا انقطع)
+    RasilConnection.instance.start();
+  }
 
   @override
   Widget build(BuildContext context) {

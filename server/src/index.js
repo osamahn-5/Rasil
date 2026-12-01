@@ -2,13 +2,15 @@
 // المرحلة ١.٢: الأساس (قاعدة البيانات + صناديق البريد).
 // المرحلة ١.٣: التسجيل عبر بوت تيليغرام (register.js).
 // المرحلة ١.٤: عمل الحساب ورفع المفاتيح العامة (account.js).
+// المرحلة ١.٥: الاتصال الدايم عبر WebSocket (socket.js).
 // قاعدة: ما منسجّل عناوين IP ولا محتوى ولا مين حكى مع مين.
 
 export { Mailbox } from './mailbox.js';
 import { accountCreate } from './account.js';
+import { openSocket } from './socket.js';
 import { cleanup, registerStart, registerVerify, setupWebhook, telegramWebhook } from './register.js';
 
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -64,6 +66,10 @@ export default {
         },
         db && mailbox ? 200 : 503,
       );
+    }
+
+    if (request.method === 'GET' && url.pathname === '/v1/ws') {
+      return openSocket(request, env);
     }
 
     if (request.method === 'POST') {

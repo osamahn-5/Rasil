@@ -301,6 +301,15 @@ object Vault {
         }
     }
 
+    /** رقم الحساب وكلمة سر الجهاز (للاتصال بالسيرفر، ١.٥). بيرجّع null إذا لسا مو مسجّل. */
+    @Synchronized
+    fun credentials(context: Context): Map<String, String>? {
+        val d = open(context)
+        val id = getText(d, "account_id") ?: return null
+        val secret = getText(d, "auth_secret") ?: return null
+        return mapOf("account_id" to id, "auth_secret" to secret)
+    }
+
     @Synchronized
     fun setName(context: Context, name: String) = putText(open(context), "name", name)
 

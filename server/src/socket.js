@@ -1,0 +1,39 @@
+// الاتصال الدايم (المرحلة ١.٥): WebSocket بين الموبايل وصندوق بريده.
+//
+// GET /v1/ws   مع  Authorization: Basic base64(account_id:auth_secret)
+//
+// القاعدة الذهبية:
+// 1. الأمان: ما في اتصال بدون كلمة سر الجهاز الصحيحة، وكل حساب إلو صندوقه بس.
+// 2. عدم الكسر: حد ١٢ محاولة اتصال بالدقيقة لكل عنوان شبكة (بالذاكرة، بدون تخزين).
+// 3. الاستهلاك: قراءة وحدة من القاعدة لكل اتصال جديد. بعدها الاتصال «بينام»
+//    (Hibernation) بالصندوق، و«ping/pong» كل ٢٥ ثانية بيرد عليه كلاود فلير لحاله
+//    بدون ما يصحّي الصندوق، يعني الاتصال المفتوح شبه مجاني.
+
+import { authenticate } from './account.js';
+import { fail, sha256 } from './register.js';
+
+export async function openSocket(request, env) {
+  if ((request.headers.get('upgrade') || '').toLowerCase() !== 'websocket') {
+    return fail('expected_websocket', 426);
+  }
+
+  if (env.WS_LIMIT) {
+    try {
+      const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+      const { success } = await env.WS_LIMIT.limit({ key: await sha256('ws:' + ip) });
+      if (!success) return fail('too_many_requests', 429);
+    } catch {
+      // إذا الحد ما اشتغل منكمّل (أحسن من قطع الكل)
+    }
+  }
+
+  const who = await authenticate(request, env);
+  if (!who) return fail('unauthorized', 401);
+
+  // منبعت الطلب لصندوق صاحب الحساب، بدون كلمة السر
+  const headers = new Headers(request.headers);
+  headers.delete('authorization');
+  headers.delete('cookie');
+  const box = env.MAILBOX.get(env.MAILBOX.idFromName(who.id));
+  return box.fetch(new Request(request.url, { method: 'GET', headers }));
+}

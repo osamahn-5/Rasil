@@ -12,6 +12,7 @@ import 'package:rasil/screens/auth/register_screen.dart';
 import 'package:rasil/screens/auth/splash_screen.dart';
 import 'package:rasil/screens/auth/verify_screen.dart';
 import 'package:rasil/screens/chat/chat_screen.dart';
+import 'package:rasil/services/connection.dart';
 import 'package:rasil/services/register_api.dart';
 import 'package:rasil/screens/home/home_shell.dart';
 import 'package:rasil/screens/more/contact_info_screen.dart';
@@ -80,6 +81,7 @@ Future<void> _shot(
 }
 
 void main() {
+  RasilConnection.autoStart = false;
   setUpAll(_loadFonts);
 
   testWidgets('01 splash', (t) => _shot(t, '01_splash', const SplashScreen()));

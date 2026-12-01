@@ -70,6 +70,16 @@ class AppSession {
     ticket = '';
   }
 
+  /// رقم الحساب وكلمة سر الجهاز (للاتصال الدايم). null إذا لسا مو مسجّل.
+  /// ما بتنحفظ بالذاكرة: منجيبها من الخزنة وقت الحاجة بس.
+  static Future<({String accountId, String secret})?> credentials() async {
+    final c = await _vault.invokeMapMethod<String, dynamic>('credentials');
+    final id = c?['account_id'] as String?;
+    final secret = c?['auth_secret'] as String?;
+    if (id == null || secret == null) return null;
+    return (accountId: id, secret: secret);
+  }
+
   /// بيمسح كل شي (لنسجّل من جديد).
   static Future<void> reset() async {
     try {

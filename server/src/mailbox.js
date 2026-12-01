@@ -21,6 +21,56 @@ export class Mailbox extends DurableObject {
         created INTEGER NOT NULL
       )
     `);
+    // «ping» من الموبايل بيرد عليه كلاود فلير بـ «pong» لحاله، بدون ما يصحّي الصندوق
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
+  }
+
+  // ───────────── الاتصال الدايم (١.٥) ─────────────
+
+  /** فتح WebSocket (بيوصل لهون بس بعد ما الـ Worker يتأكد من الحساب). */
+  async fetch(request) {
+    if ((request.headers.get('upgrade') || '').toLowerCase() !== 'websocket') {
+      return new Response('expected websocket', { status: 426 });
+    }
+    // اتصال واحد بس لكل حساب: القديم (غالباً ميت) بيتسكّر
+    for (const old of this.ctx.getWebSockets()) {
+      try {
+        old.close(4000, 'replaced');
+      } catch {
+        // مسكّر أصلاً
+      }
+    }
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
+    // acceptWebSocket (مو accept): بيخلّي الصندوق ينام والاتصال مفتوح
+    this.ctx.acceptWebSocket(server);
+    const pending = this.sql.exec('SELECT COUNT(*) AS n FROM messages').one().n;
+    server.send(JSON.stringify({ t: 'ready', pending }));
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /** رسائل من الموبايل عبر الاتصال (الإرسال والاستلام بيجوا بـ ١.٦). */
+  async webSocketMessage(ws, message) {
+    // أي شي كبير أو مو نص منسكّر الاتصال عليه
+    if (typeof message !== 'string' || message.length > 1024) {
+      ws.close(1009, 'too_big');
+    }
+  }
+
+  async webSocketClose(ws, code) {
+    try {
+      ws.close(code === 1005 || code === 1006 ? 1000 : code, 'bye');
+    } catch {
+      // مسكّر أصلاً
+    }
+  }
+
+  async webSocketError(ws) {
+    try {
+      ws.close(1011, 'error');
+    } catch {
+      // مسكّر أصلاً
+    }
   }
 
   /** بيحط رسالة بالصندوق. إذا نفس الرقم الفريد موجود، ما بتتكرر. */

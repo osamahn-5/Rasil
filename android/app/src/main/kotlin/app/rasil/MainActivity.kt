@@ -55,6 +55,7 @@ class MainActivity : FlutterActivity() {
                                 true
                             }
                             "prepareKeys" -> Vault.prepareKeys(ctx)
+                            "credentials" -> Vault.credentials(ctx)
                             "finish" -> {
                                 Vault.finish(
                                     ctx,

@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:rasil/data/session.dart';
 import 'package:rasil/main.dart';
 import 'package:rasil/screens/auth/verify_screen.dart';
+import 'package:rasil/services/connection.dart';
 import 'package:rasil/services/register_api.dart';
 
 void _phone(WidgetTester tester) {
@@ -13,6 +14,9 @@ void _phone(WidgetTester tester) {
 }
 
 void main() {
+  // ما في سيرفر بالفحص: منطفّي الاتصال الدايم
+  RasilConnection.autoStart = false;
+
   testWidgets('شاشات التسجيل بدون زر تخطي', (tester) async {
     _phone(tester);
     AppSession.verifiedPhone = '';

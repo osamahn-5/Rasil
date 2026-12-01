@@ -18,7 +18,8 @@ if (hasReleaseKey) {
 
 android {
     namespace = "app.rasil"
-    compileSdk = flutter.compileSdkVersion
+    // SQLCipher بيطلب compileSdk 37 أو أحدث (هاد بس للبناء، ما بيغيّر شي عالموبايلات)
+    compileSdk = maxOf(flutter.compileSdkVersion, 37)
     ndkVersion = flutter.ndkVersion
 
     compileOptions {

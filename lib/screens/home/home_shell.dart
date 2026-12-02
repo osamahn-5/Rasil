@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../services/connection.dart';
+import '../../services/messenger.dart';
 import '../../theme/rasil_widgets.dart';
 import '../../widgets/common.dart';
 import 'calls_tab.dart';
@@ -24,6 +25,8 @@ class _HomeShellState extends State<HomeShell> {
     super.initState();
     // الاتصال الدايم بالسيرفر (بيرجع يتصل لحاله إذا انقطع)
     RasilConnection.instance.start();
+    // الرسائل: الإرسال والاستلام عبر الاتصال (١.٦ب)
+    Messenger.instance.start();
   }
 
   @override
@@ -31,7 +34,11 @@ class _HomeShellState extends State<HomeShell> {
     return RasilPage(
       body: IndexedStack(
         index: _index,
-        children: const [NewChatTab(), ChatsTab(), CallsTab()],
+        children: [
+          const NewChatTab(),
+          ChatsTab(onNewChat: () => setState(() => _index = 0)),
+          const CallsTab(),
+        ],
       ),
       bottomBar: FloatingNavBar(
         index: _index,

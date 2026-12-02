@@ -10,7 +10,8 @@ import '../../widgets/common.dart';
 import 'auth_layout.dart';
 import 'verify_screen.dart';
 
-const List<(String, String)> _countries = [
+/// الدول المتاحة لرمز الهاتف (مستعملة كمان بـ «مراسلة جديدة»).
+const List<(String, String)> kCountries = [
   ('سوريا', '+963'),
   ('تركيا', '+90'),
   ('الأردن', '+962'),
@@ -51,7 +52,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
           shrinkWrap: true,
           padding: const EdgeInsets.symmetric(vertical: 12),
           children: [
-            for (final c in _countries)
+            for (final c in kCountries)
               ListTile(
                 title: Text(c.$1, style: Theme.of(ctx).textTheme.titleMedium),
                 trailing: Text(c.$2,

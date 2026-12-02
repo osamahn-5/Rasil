@@ -93,7 +93,13 @@ object Vault {
             "CREATE TABLE IF NOT EXISTS kyber_prekeys (id INTEGER PRIMARY KEY, record BLOB NOT NULL, " +
                 "last_resort INTEGER NOT NULL DEFAULT 0)"
         )
+        // ١.٦ب: الجلسات والمحادثات والرسائل (Chat.kt وVaultStore.kt)
+        Chat.createTables(d)
     }
+
+    /** القاعدة المفتوحة (لـ Chat.kt). */
+    @Synchronized
+    fun database(context: Context): SQLiteDatabase = open(context)
 
     // ───────────── مفتاح القاعدة بـ Keystore ─────────────
 
@@ -241,6 +247,8 @@ object Vault {
             d.execSQL("DELETE FROM prekeys")
             d.execSQL("DELETE FROM signed_prekeys")
             d.execSQL("DELETE FROM kyber_prekeys")
+            // مفاتيح جديدة = هوية جديدة: الجلسات والمحادثات القديمة ما عاد بتشتغل
+            Chat.clear(d)
             remove(d, "account_id")
             put(d, "identity_key_pair", identity.serialize())
             putText(d, "registration_id", registrationId.toString())

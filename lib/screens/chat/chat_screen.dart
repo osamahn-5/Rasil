@@ -1,27 +1,23 @@
 import 'package:flutter/material.dart';
 
-import '../../data/demo_data.dart';
+import '../../data/demo_data.dart' show Person;
+import '../../services/chat_store.dart';
+import '../../services/messenger.dart';
 import '../../theme/rasil_palette.dart';
 import '../../theme/rasil_widgets.dart';
 import '../../widgets/common.dart';
 import '../more/contact_info_screen.dart';
 
+/// المحادثة الحقيقية (١.٦ب): الرسائل من الخزنة المشفّرة، والإرسال عبر Messenger.
+/// الرسالة بتطلع فوراً (ساعة صغيرة)، وبعدين ✓ انبعتت، ✓✓ وصلت، ✓✓ ذهبي انقرت.
 class ChatScreen extends StatefulWidget {
-  const ChatScreen({super.key, required this.person, this.group = false});
+  const ChatScreen({super.key, required this.peer, this.title});
 
-  ChatScreen.forPerson(Person p, {Key? key}) : this(key: key, person: p);
+  /// رقم حساب الطرف التاني.
+  final String peer;
 
-  ChatScreen.fromPreview(ChatPreview c, {Key? key})
-      : this(
-          key: key,
-          group: c.isGroup,
-          person: c.name == 'عمر'
-              ? kOmar
-              : Person(name: c.name, status: 'متصل الآن', avatar: c.avatar, online: !c.isGroup),
-        );
-
-  final Person person;
-  final bool group;
+  /// عنوان مبدئي لحد ما تنقرا بيانات الشخص.
+  final String? title;
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
@@ -29,47 +25,66 @@ class ChatScreen extends StatefulWidget {
 
 class _ChatScreenState extends State<ChatScreen> {
   final _input = TextEditingController();
-  final _scroll = ScrollController();
-  late final List<ChatMessage> _messages = [...kOmarMessages];
+  List<ChatMsg> _messages = const [];
+  Contact? _contact;
+  bool _sending = false;
 
   @override
   void initState() {
     super.initState();
     _input.addListener(() => setState(() {}));
+    Messenger.instance.openPeer = widget.peer;
+    Messenger.instance.revision.addListener(_load);
+    _load();
+    Messenger.instance.markRead(widget.peer);
   }
 
   @override
   void dispose() {
+    Messenger.instance.revision.removeListener(_load);
+    if (Messenger.instance.openPeer == widget.peer) Messenger.instance.openPeer = null;
     _input.dispose();
-    _scroll.dispose();
     super.dispose();
   }
 
-  void _send() {
+  Future<void> _load() async {
+    try {
+      final msgs = await ChatStore.messages(widget.peer);
+      final c = await ChatStore.contact(widget.peer);
+      if (!mounted) return;
+      setState(() {
+        _messages = msgs;
+        _contact = c ?? _contact;
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _send() async {
     final t = _input.text.trim();
-    if (t.isEmpty) return;
-    final now = TimeOfDay.now();
-    final time =
-        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
-    setState(() {
-      _messages.add(ChatMessage(text: t, mine: true, time: time));
-      _input.clear();
-    });
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scroll.hasClients) {
-        _scroll.animateTo(_scroll.position.maxScrollExtent,
-            duration: const Duration(milliseconds: 200), curve: Curves.easeOut);
-      }
-    });
+    if (t.isEmpty || _sending) return;
+    _sending = true;
+    _input.clear();
+    try {
+      await Messenger.instance.sendText(widget.peer, t);
+    } catch (_) {
+      if (mounted) showRasilSnack(context, 'تعذّر حفظ الرسالة. حاول مجدداً.');
+    } finally {
+      _sending = false;
+    }
   }
 
   void _soon(String m) => showRasilSnack(context, m);
 
+  String get _title => _contact?.title ?? widget.title ?? 'مستخدم رَسيل';
+
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
-    final p = widget.person;
     final hasText = _input.text.trim().isNotEmpty;
+    final phone = _contact?.phone;
+    final subtitle = (phone != null && phone != _title) ? phone : 'مشفّرة من طرف لطرف';
+    // الأحدث تحت: منقلب القائمة (reverse) فبتبلّش من تحت لحالها
+    final items = _buildItems();
     return RasilPage(
       body: Column(
         children: [
@@ -91,25 +106,33 @@ class _ChatScreenState extends State<ChatScreen> {
                   child: InkWell(
                     borderRadius: BorderRadius.circular(16),
                     onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(builder: (_) => ContactInfoScreen(person: p)),
+                      MaterialPageRoute<void>(
+                        builder: (_) => ContactInfoScreen(
+                          person: Person(
+                            name: _title,
+                            status: 'مشفّرة من طرف لطرف',
+                            phone: phone ?? '',
+                          ),
+                        ),
+                      ),
                     ),
                     child: Row(
                       children: [
-                        Avatar(asset: p.avatar, size: 42, online: p.online),
+                        Avatar(size: 42, letter: _letter(_title)),
                         const SizedBox(width: 10),
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Text(p.name,
+                              Text(_title,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: t.titleMedium),
-                              Text(widget.group ? 'مجموعة' : 'متصل الآن',
-                                  style: t.bodySmall?.copyWith(
-                                    color: widget.group ? null : const Color(0xFF239B5A),
-                                  )),
+                              Text(subtitle,
+                                  maxLines: 1,
+                                  textDirection: phone == subtitle ? TextDirection.ltr : null,
+                                  style: t.bodySmall),
                             ],
                           ),
                         ),
@@ -132,24 +155,11 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
           // الرسائل
           Expanded(
-            child: ListView(
-              controller: _scroll,
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-              children: [
-                Center(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.8),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: RasilPalette.cardBorder),
-                    ),
-                    child: Text('اليوم', style: t.bodySmall?.copyWith(color: RasilPalette.navy)),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                for (final m in _messages) _Bubble(m: m),
-              ],
+            child: ListView.builder(
+              reverse: true,
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+              itemCount: items.length,
+              itemBuilder: (context, i) => items[items.length - 1 - i],
             ),
           ),
           // شريط الكتابة
@@ -178,12 +188,13 @@ class _ChatScreenState extends State<ChatScreen> {
                             controller: _input,
                             minLines: 1,
                             maxLines: 4,
-                            textInputAction: TextInputAction.send,
-                            onSubmitted: (_) => _send(),
+                            maxLength: 4000,
+                            textInputAction: TextInputAction.newline,
                             style: t.bodyLarge,
                             decoration: const InputDecoration(
                               hintText: 'اكتب رسالة...',
                               filled: false,
+                              counterText: '',
                               border: InputBorder.none,
                               enabledBorder: InputBorder.none,
                               focusedBorder: InputBorder.none,
@@ -229,12 +240,87 @@ class _ChatScreenState extends State<ChatScreen> {
       ),
     );
   }
+
+  /// الرسائل مع فواصل الأيام، والملاحظة عن التشفير بالأول.
+  List<Widget> _buildItems() {
+    final out = <Widget>[
+      const _Chip(text: 'الرسائل في هذه المحادثة مشفّرة من طرف لطرف. لا أحد غيركما يستطيع قراءتها.', lock: true),
+    ];
+    DateTime? day;
+    for (final m in _messages) {
+      final d = DateUtils.dateOnly(m.time);
+      if (day == null || d != day) {
+        day = d;
+        out.add(_Chip(text: dayLabel(d)));
+      }
+      out.add(m.system ? _Chip(text: m.text, lock: true) : _Bubble(m: m));
+    }
+    return out;
+  }
+}
+
+String _letter(String name) {
+  final s = name.replaceAll(RegExp(r'[+\s]'), '');
+  return s.isEmpty ? 'ر' : s.characters.first;
+}
+
+/// «اليوم» / «أمس» / التاريخ.
+String dayLabel(DateTime d) {
+  final today = DateUtils.dateOnly(DateTime.now());
+  final diff = today.difference(d).inDays;
+  if (diff == 0) return 'اليوم';
+  if (diff == 1) return 'أمس';
+  return '${d.year}/${d.month}/${d.day}';
+}
+
+String hhmm(DateTime t) =>
+    '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+
+class _Chip extends StatelessWidget {
+  const _Chip({required this.text, this.lock = false});
+
+  final String text;
+  final bool lock;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Center(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.8),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: RasilPalette.cardBorder),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (lock) ...[
+                const Icon(Icons.lock_rounded, size: 13, color: Color(0xFFC9A16A)),
+                const SizedBox(width: 6),
+              ],
+              Flexible(
+                child: Text(
+                  text,
+                  textAlign: TextAlign.center,
+                  style: t.bodySmall?.copyWith(color: RasilPalette.navy),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _Bubble extends StatelessWidget {
   const _Bubble({required this.m});
 
-  final ChatMessage m;
+  final ChatMsg m;
 
   @override
   Widget build(BuildContext context) {
@@ -244,33 +330,6 @@ class _Bubble extends StatelessWidget {
       color: m.mine ? Colors.white70 : RasilPalette.textSecondary,
       fontSize: 11,
     );
-    final Widget body = m.voiceDuration != null
-        ? Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 34,
-                height: 34,
-                decoration: const BoxDecoration(
-                  shape: BoxShape.circle,
-                  gradient: RasilPalette.goldGradient,
-                ),
-                child: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 22),
-              ),
-              const SizedBox(width: 8),
-              for (var i = 0; i < 24; i++)
-                Container(
-                  width: 2.5,
-                  height: 6.0 + (i * 7 % 17),
-                  margin: const EdgeInsets.symmetric(horizontal: 1.2),
-                  decoration: BoxDecoration(
-                    color: i < 10 ? const Color(0xFF1F4E86) : const Color(0xFFC9A16A),
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-            ],
-          )
-        : Text(m.text, style: t.bodyLarge?.copyWith(color: fg));
     return Align(
       alignment: m.mine ? AlignmentDirectional.centerStart : AlignmentDirectional.centerEnd,
       child: Container(
@@ -294,19 +353,15 @@ class _Bubble extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            body,
+            Text(m.text, style: t.bodyLarge?.copyWith(color: fg)),
             const SizedBox(height: 2),
             Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (m.voiceDuration != null) ...[
-                  Text(m.voiceDuration!, style: meta),
-                  const SizedBox(width: 12),
-                ],
-                Text(m.time, style: meta),
+                Text(hhmm(m.time), style: meta),
                 if (m.mine) ...[
                   const SizedBox(width: 4),
-                  const Icon(Icons.done_all_rounded, size: 14, color: Colors.white70),
+                  StatusTick(m.status, light: true),
                 ],
               ],
             ),
@@ -314,5 +369,27 @@ class _Bubble extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+/// علامة حالة رسالتي: ساعة (ناطرة)، ✓ انبعتت، ✓✓ وصلت، ✓✓ ذهبي انقرت، ! ما انبعتت.
+class StatusTick extends StatelessWidget {
+  const StatusTick(this.status, {super.key, this.light = false});
+
+  final MsgStatus status;
+
+  /// على فقاعة غامقة (أبيض) أو على خلفية فاتحة.
+  final bool light;
+
+  @override
+  Widget build(BuildContext context) {
+    final base = light ? Colors.white70 : RasilPalette.textSecondary;
+    return switch (status) {
+      MsgStatus.pending => Icon(Icons.schedule_rounded, size: 14, color: base),
+      MsgStatus.sent => Icon(Icons.done_rounded, size: 15, color: base),
+      MsgStatus.delivered => Icon(Icons.done_all_rounded, size: 15, color: base),
+      MsgStatus.read => const Icon(Icons.done_all_rounded, size: 15, color: Color(0xFFF1C66E)),
+      MsgStatus.failed => const Icon(Icons.error_outline_rounded, size: 15, color: Color(0xFFE57373)),
+    };
   }
 }

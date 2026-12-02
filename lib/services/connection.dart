@@ -43,6 +43,26 @@ class RasilConnection with WidgetsBindingObserver {
 
   final ValueNotifier<ConnState> state = ValueNotifier(ConnState.idle);
 
+  /// كل شي بيجي من السيرفر (JSON)، لخدمة الرسائل (١.٦ب).
+  /// لما الخط ينقطع بيجي {t: '_down'}.
+  final StreamController<Map<String, dynamic>> _frames = StreamController.broadcast();
+  Stream<Map<String, dynamic>> get frames => _frames.stream;
+
+  bool get isOnline => _ws != null && state.value == ConnState.online;
+
+  /// بيبعت للسيرفر. بيرجّع false إذا ما في اتصال جاهز.
+  bool send(Map<String, dynamic> msg) {
+    final ws = _ws;
+    if (ws == null || state.value != ConnState.online) return false;
+    try {
+      ws.add(jsonEncode(msg));
+      return true;
+    } catch (_) {
+      _lost(ws);
+      return false;
+    }
+  }
+
   WebSocket? _ws;
   Timer? _retryTimer;
   Timer? _pingTimer;
@@ -129,11 +149,12 @@ class RasilConnection with WidgetsBindingObserver {
     if (data is! String) return;
     try {
       final msg = jsonDecode(data);
-      if (msg is Map && msg['t'] == 'ready') {
+      if (msg is! Map<String, dynamic>) return;
+      if (msg['t'] == 'ready') {
         _attempt = 0;
         state.value = ConnState.online;
       }
-      // باقي أنواع الرسائل بتجي بـ ١.٦
+      _frames.add(msg);
     } catch (_) {}
   }
 
@@ -163,6 +184,7 @@ class RasilConnection with WidgetsBindingObserver {
   }
 
   void _drop() {
+    if (_ws != null) _frames.add(const {'t': '_down'});
     _pingTimer?.cancel();
     _pongTimer?.cancel();
     final ws = _ws;

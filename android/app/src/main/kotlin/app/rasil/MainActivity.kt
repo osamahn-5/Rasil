@@ -84,6 +84,62 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+        // المحادثات والرسائل المشفّرة (١.٦ب). نفس خيط الخزنة، فما في تضارب.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.rasil/chat")
+            .setMethodCallHandler { call, result ->
+                val ctx = applicationContext
+                worker.execute {
+                    try {
+                        val out: Any? = when (call.method) {
+                            "findByPhone" -> Chat.findByPhone(ctx, call.argument<String>("phone") ?: "")
+                            "startSession" -> Chat.startSession(
+                                ctx,
+                                call.argument<Map<String, Any?>>("bundle") ?: emptyMap(),
+                                call.argument<String>("phone") ?: "",
+                            )
+                            "queueText" -> Chat.queueText(
+                                ctx,
+                                call.argument<String>("peer") ?: "",
+                                call.argument<String>("text") ?: "",
+                            )
+                            "nextOutgoing" -> Chat.nextOutgoing(ctx)
+                            "markSent" -> {
+                                Chat.markSent(ctx, call.argument<String>("id") ?: "")
+                                true
+                            }
+                            "markFailed" -> {
+                                Chat.markFailed(ctx, call.argument<String>("id") ?: "")
+                                true
+                            }
+                            "receive" -> Chat.receive(
+                                ctx,
+                                call.argument<String>("from") ?: "",
+                                call.argument<String>("id") ?: "",
+                                call.argument<String>("body") ?: "",
+                                call.argument<String>("open"),
+                            )
+                            "markRead" -> Chat.markRead(ctx, call.argument<String>("peer") ?: "")
+                            "contact" -> Chat.contact(ctx, call.argument<String>("peer") ?: "")
+                            "chats" -> Chat.chats(ctx)
+                            "messages" -> Chat.messages(
+                                ctx,
+                                call.argument<String>("peer") ?: "",
+                                call.argument<Int>("limit") ?: 300,
+                            )
+                            "pendingCount" -> Chat.pendingCount(ctx)
+                            else -> {
+                                runOnUiThread { result.notImplemented() }
+                                return@execute
+                            }
+                        }
+                        runOnUiThread { result.success(out) }
+                    } catch (e: Throwable) {
+                        val code = e.message?.takeIf { it.length < 40 } ?: ""
+                        runOnUiThread { result.error("chat", e.javaClass.simpleName, code) }
+                    }
+                }
+            }
+
         // أدوات الجهاز: معرّف الجهاز (لحدود التسجيل)، فتح رابط، ومجلد ملفات التطبيق
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.rasil/device")
             .setMethodCallHandler { call, result ->

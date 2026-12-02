@@ -4,6 +4,7 @@
 // المرحلة ١.٤: عمل الحساب ورفع المفاتيح العامة (account.js).
 // المرحلة ١.٥: الاتصال الدايم عبر WebSocket (socket.js).
 // المرحلة ١.٦أ: جلب المفاتيح (keys.js) وتوصيل الرسائل المشفّرة (mailbox.js).
+// المرحلة ١.٦ب: جلب المفاتيح برقم الحساب كمان (لإصلاح جلسة خربانة).
 // قاعدة: ما منسجّل عناوين IP ولا محتوى ولا مين حكى مع مين.
 
 export { Mailbox } from './mailbox.js';
@@ -12,7 +13,7 @@ import { keysBundle } from './keys.js';
 import { openSocket } from './socket.js';
 import { cleanup, registerStart, registerVerify, setupWebhook, telegramWebhook } from './register.js';
 
-const VERSION = '0.5.0';
+const VERSION = '0.5.1';
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {

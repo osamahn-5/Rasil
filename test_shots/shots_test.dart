@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:rasil/data/demo_data.dart';
 import 'package:rasil/screens/auth/profile_screen.dart';
 import 'package:rasil/screens/auth/register_screen.dart';
 import 'package:rasil/screens/auth/splash_screen.dart';
@@ -107,7 +106,7 @@ void main() {
         await t.tap(find.text('المكالمات').last);
         await t.pump(const Duration(milliseconds: 300));
       }));
-  testWidgets('08 chat', (t) => _shot(t, '08_chat', ChatScreen.forPerson(kOmar)));
+  testWidgets('08 chat', (t) => _shot(t, '08_chat', const ChatScreen(peer: '00000000-0000-4000-8000-000000000001', title: 'عمر')));
   testWidgets('09 contact', (t) => _shot(t, '09_contact', const ContactInfoScreen()));
   testWidgets('10 settings', (t) => _shot(t, '10_settings', const SettingsScreen()));
   testWidgets('11 requests', (t) => _shot(t, '11_requests', const RequestsScreen()));

@@ -69,7 +69,9 @@ jobs:
         run: flutter pub get
 
       - name: افحص الكود
-        run: flutter test
+        run: |
+          set -o pipefail
+          flutter test 2>&1 | tee /tmp/build.log
 
       # مفتاح التوقيع من GitHub Secrets (إذا موجود)
       - name: جهّز مفتاح التوقيع
@@ -92,7 +94,22 @@ jobs:
           fi
 
       - name: ابني الـ APK
-        run: flutter build apk --release --target-platform android-arm64
+        run: |
+          set -o pipefail
+          flutter build apk --release --target-platform android-arm64 2>&1 | tee -a /tmp/build.log
+
+      # إذا فشل: الأخطاء بتطلع كملاحظات عامة على الـ commit (لحتى Claude يقراها بدون تسجيل دخول)
+      - name: لخّص الأخطاء
+        if: failure()
+        run: |
+          [ -f /tmp/build.log ] || exit 0
+          grep -nE "^e: |error:|Error:|FAILED|Expected|Actual|══╡|was thrown|\.dart:[0-9]+:[0-9]+" /tmp/build.log | head -60 > /tmp/err.txt || true
+          [ -s /tmp/err.txt ] || tail -40 /tmp/build.log > /tmp/err.txt
+          split -l 12 /tmp/err.txt /tmp/err_
+          for f in /tmp/err_*; do
+            msg=$(sed 's/%/%25/g' "$f" | awk '{printf "%s%%0A", $0}')
+            echo "::error title=build::$msg"
+          done
 
       - name: انشر الـ APK كإصدار تجريبي
         env:

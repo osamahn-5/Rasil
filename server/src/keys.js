@@ -1,6 +1,8 @@
 // جلب مفاتيح شخص لنبلّش محادثة مشفّرة معه (المرحلة ١.٦أ).
 //
-// POST /v1/keys/bundle   {phone}   مع Authorization: Basic ...
+// POST /v1/keys/bundle   {phone} أو {id}   مع Authorization: Basic ...
+// {id} (١.٦ب): لما الموبايل ما بيقدر يفك رسالة من حساب منعرفه (واحد منا رجع سجّل)،
+// بيجيب مفاتيحه برقم حسابه ليعمل جلسة جديدة ويطلب إعادة الرسائل. ما بيرجّع رقم الهاتف.
 // بيرجّع: رقم حسابه، ومفاتيحه العامة (الهوية، الموقّع، Kyber، وواحد لمرة وحدة).
 // إذا الرقم مو على رَسيل: 404 not_on_rasil.
 //
@@ -15,6 +17,8 @@
 
 import { authenticate } from './account.js';
 import { fail, json, normalizePhone, sha256 } from './register.js';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 function b64(buf) {
   const bytes = new Uint8Array(buf);
@@ -42,15 +46,21 @@ export async function keysBundle(request, env) {
   } catch {
     body = null;
   }
-  const phone = normalizePhone(body?.phone);
-  if (!phone) return fail('bad_phone');
-  if (phone === me.phone) return fail('self');
-
-  const acc = await env.DB.prepare(
-    'SELECT id, registration_id, identity_key, banned FROM accounts WHERE phone = ?',
-  )
-    .bind(phone)
-    .first();
+  let acc;
+  if (typeof body?.id === 'string') {
+    if (!UUID_RE.test(body.id)) return fail('bad_id');
+    if (body.id === me.id) return fail('self');
+    acc = await env.DB.prepare('SELECT id, registration_id, identity_key, banned FROM accounts WHERE id = ?')
+      .bind(body.id)
+      .first();
+  } else {
+    const phone = normalizePhone(body?.phone);
+    if (!phone) return fail('bad_phone');
+    if (phone === me.phone) return fail('self');
+    acc = await env.DB.prepare('SELECT id, registration_id, identity_key, banned FROM accounts WHERE phone = ?')
+      .bind(phone)
+      .first();
+  }
   if (!acc || acc.banned) return fail('not_on_rasil', 404);
 
   const db = env.DB;

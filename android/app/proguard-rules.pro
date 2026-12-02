@@ -9,3 +9,6 @@
 -keep,includedescriptorclasses class net.zetetic.database.** { *; }
 -keep,includedescriptorclasses interface net.zetetic.database.** { *; }
 -dontwarn net.zetetic.database.**
+
+# مخزن Signal على الخزنة (١.٦ب): libsignal بينادي دواله بأسمائها
+-keep class app.rasil.VaultStore { *; }

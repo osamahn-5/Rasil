@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
 
-import '../../data/demo_data.dart';
+import '../../services/chat_store.dart';
 import '../../services/connection.dart';
+import '../../services/messenger.dart';
 import '../../theme/rasil_palette.dart';
 import '../../theme/rasil_widgets.dart';
 import '../../widgets/common.dart';
@@ -12,8 +13,12 @@ import '../more/settings_screen.dart';
 import '../more/walkie_screen.dart';
 import 'home_shell.dart';
 
+/// قائمة الدردشات الحقيقية (١.٦ب): من الخزنة، وبتتحدّث لحالها مع كل رسالة.
 class ChatsTab extends StatefulWidget {
-  const ChatsTab({super.key});
+  const ChatsTab({super.key, this.onNewChat});
+
+  /// زر «ابدأ مراسلة» لما القائمة فاضية (بيفتح تبويب «إرسال جديد»).
+  final VoidCallback? onNewChat;
 
   @override
   State<ChatsTab> createState() => _ChatsTabState();
@@ -21,11 +26,39 @@ class ChatsTab extends StatefulWidget {
 
 class _ChatsTabState extends State<ChatsTab> {
   int _tab = 0;
+  List<ChatSummary> _chats = const [];
+  bool _loaded = false;
 
-  List<ChatPreview> get _visible => switch (_tab) {
-        1 => kChats.where((c) => c.unread > 0).toList(),
-        2 => kChats.where((c) => c.isGroup).toList(),
-        _ => kChats,
+  @override
+  void initState() {
+    super.initState();
+    Messenger.instance.revision.addListener(_load);
+    _load();
+  }
+
+  @override
+  void dispose() {
+    Messenger.instance.revision.removeListener(_load);
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final list = await ChatStore.chats();
+      if (!mounted) return;
+      setState(() {
+        _chats = list;
+        _loaded = true;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loaded = true);
+    }
+  }
+
+  List<ChatSummary> get _visible => switch (_tab) {
+        1 => _chats.where((c) => c.contact.unread > 0).toList(),
+        2 => const <ChatSummary>[], // المجموعات بالمرحلة ٥
+        _ => _chats,
       };
 
   void _push(Widget w) =>
@@ -67,6 +100,8 @@ class _ChatsTabState extends State<ChatsTab> {
 
   @override
   Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final visible = _visible;
     return ListView(
       padding: const EdgeInsets.only(bottom: kNavSpace),
       children: [
@@ -92,40 +127,119 @@ class _ChatsTabState extends State<ChatsTab> {
           ),
         ),
         const ConnectionBadge(),
-        SizedBox(
-          height: 90,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-            children: [
-              for (final s in kStories)
-                _Story(
-                  story: s,
-                  onTap: s.person == null
-                      ? () => showRasilSnack(context, 'إضافة جهة اتصال قريباً')
-                      : () => _push(ChatScreen.forPerson(s.person!)),
-                ),
-            ],
-          ),
-        ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
           child: RasilSegmented(
             options: const ['الكل', 'غير مقروءة', 'مجموعات'],
             index: _tab,
             onChanged: (i) => setState(() => _tab = i),
           ),
         ),
-        for (final c in _visible)
+        if (_loaded && visible.isEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 40, 24, 0),
+            child: Column(
+              children: [
+                const Icon(Icons.forum_outlined, size: 54, color: RasilPalette.navy),
+                const SizedBox(height: 12),
+                Text(
+                  switch (_tab) {
+                    1 => 'لا توجد رسائل غير مقروءة.',
+                    2 => 'المجموعات قريباً.',
+                    _ => 'لا توجد محادثات بعد.',
+                  },
+                  textAlign: TextAlign.center,
+                  style: t.titleMedium,
+                ),
+                if (_tab == 0) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    'ابدأ مراسلة جديدة برقم هاتف صديقك المسجّل في رَسيل.',
+                    textAlign: TextAlign.center,
+                    style: t.bodyMedium,
+                  ),
+                  const SizedBox(height: 18),
+                  RasilButton(label: 'مراسلة جديدة', onPressed: widget.onNewChat),
+                ],
+              ],
+            ),
+          ),
+        for (final c in visible)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-            child: ChatTile(
+            child: RealChatTile(
               chat: c,
-              onTap: () => _push(ChatScreen.fromPreview(c)),
+              onTap: () => _push(ChatScreen(peer: c.contact.peer, title: c.contact.title)),
             ),
           ),
       ],
     );
+  }
+}
+
+/// بطاقة محادثة حقيقية: الاسم، آخر رسالة، الوقت، والعدد أو علامة الحالة.
+class RealChatTile extends StatelessWidget {
+  const RealChatTile({super.key, required this.chat, required this.onTap});
+
+  final ChatSummary chat;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final title = chat.contact.title;
+    final time = chat.time;
+    final letter = title.replaceAll(RegExp(r'[+\s]'), '');
+    return GlassCard(
+      onTap: onTap,
+      padding: const EdgeInsets.fromLTRB(12, 10, 14, 10),
+      child: Row(
+        children: [
+          Avatar(size: 52, letter: letter.isEmpty ? 'ر' : letter.characters.first),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.titleMedium),
+                const SizedBox(height: 2),
+                Row(
+                  children: [
+                    if (chat.lastMine) ...[
+                      StatusTick(chat.lastStatus),
+                      const SizedBox(width: 4),
+                    ],
+                    Expanded(
+                      child: Text(chat.last ?? 'محادثة جديدة',
+                          maxLines: 1, overflow: TextOverflow.ellipsis, style: t.bodyMedium),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Text(time == null ? '' : _when(time), style: t.bodySmall),
+              const SizedBox(height: 6),
+              if (chat.contact.unread > 0)
+                CountBadge(chat.contact.unread)
+              else
+                const SizedBox(height: 22),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  static String _when(DateTime time) {
+    final d = DateUtils.dateOnly(time);
+    if (d == DateUtils.dateOnly(DateTime.now())) return hhmm(time);
+    return dayLabel(d);
   }
 }
 
@@ -179,123 +293,6 @@ class ConnectionBadge extends StatelessWidget {
                 ),
         );
       },
-    );
-  }
-}
-
-class _Story extends StatelessWidget {
-  const _Story({required this.story, required this.onTap});
-
-  final Story story;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final add = story.person == null && story.icon == null;
-    return GestureDetector(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 2),
-        child: SizedBox(
-          width: 56,
-          child: Column(
-            children: [
-              if (add)
-                Container(
-                  width: 50,
-                  height: 50,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    gradient: RasilPalette.blueGradient,
-                    border: Border.all(color: Colors.white, width: 2),
-                    boxShadow: RasilPalette.blueGlow,
-                  ),
-                  child: const Icon(Icons.add_rounded, color: Colors.white, size: 28),
-                )
-              else
-                Avatar(
-                  asset: story.person?.avatar,
-                  icon: story.icon,
-                  size: 50,
-                  online: story.person?.online ?? false,
-                ),
-              const SizedBox(height: 4),
-              Text(
-                story.label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context)
-                    .textTheme
-                    .bodySmall
-                    ?.copyWith(color: RasilPalette.navy, fontWeight: FontWeight.w700),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// بطاقة محادثة بالقائمة (مستعملة كمان بالبحث).
-class ChatTile extends StatelessWidget {
-  const ChatTile({super.key, required this.chat, required this.onTap});
-
-  final ChatPreview chat;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = Theme.of(context).textTheme;
-    return GlassCard(
-      onTap: onTap,
-      padding: const EdgeInsets.fromLTRB(12, 10, 14, 10),
-      child: Row(
-        children: [
-          Avatar(asset: chat.avatar, size: 52, icon: Icons.work_rounded),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(chat.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: t.titleMedium),
-                    ),
-                    if (chat.emoji != null) ...[
-                      const SizedBox(width: 4),
-                      const Icon(Icons.favorite_rounded,
-                          color: Color(0xFFD63C3C), size: 16),
-                    ],
-                  ],
-                ),
-                const SizedBox(height: 2),
-                Text(chat.message,
-                    maxLines: 1, overflow: TextOverflow.ellipsis, style: t.bodyMedium),
-              ],
-            ),
-          ),
-          const SizedBox(width: 10),
-          Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Text(chat.time, style: t.bodySmall),
-              const SizedBox(height: 6),
-              if (chat.unread > 0)
-                CountBadge(chat.unread)
-              else if (chat.delivered)
-                const Icon(Icons.check_circle_rounded, color: RasilPalette.ok, size: 20)
-              else
-                const SizedBox(height: 22),
-            ],
-          ),
-        ],
-      ),
     );
   }
 }

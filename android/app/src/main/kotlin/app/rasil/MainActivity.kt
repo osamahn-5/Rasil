@@ -14,6 +14,21 @@ class MainActivity : FlutterActivity() {
     // التشفير بيشتغل بخيط لحالو، لحتى الواجهة ما تعلّق
     private val worker = Executors.newSingleThreadExecutor()
 
+    // الإشعارات (١.٧): المحادثة يلي لازم تنفتح لما المستخدم يضغط على إشعار
+    private var pendingPeer: String? = null
+    private var pushChannel: MethodChannel? = null
+
+    private fun peerFrom(intent: Intent?): String? =
+        intent?.getStringExtra("peer")?.takeIf { Regex("^[0-9a-f-]{36}$").matches(it) }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val peer = peerFrom(intent) ?: return
+        intent.removeExtra("peer")
+        // التطبيق شغّال: منقول لفلاتر يفتح المحادثة فوراً
+        pushChannel?.invokeMethod("open", peer)
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.rasil/crypto")
@@ -118,7 +133,11 @@ class MainActivity : FlutterActivity() {
                                 call.argument<String>("body") ?: "",
                                 call.argument<String>("open"),
                             )
-                            "markRead" -> Chat.markRead(ctx, call.argument<String>("peer") ?: "")
+                            "markRead" -> {
+                                val peer = call.argument<String>("peer") ?: ""
+                                Push.cancel(ctx, peer) // قرأها: إشعاره ما عاد إلو لزوم
+                                Chat.markRead(ctx, peer)
+                            }
                             "contact" -> Chat.contact(ctx, call.argument<String>("peer") ?: "")
                             "chats" -> Chat.chats(ctx)
                             "messages" -> Chat.messages(
@@ -141,10 +160,18 @@ class MainActivity : FlutterActivity() {
             }
 
         // الإشعارات (١.٧): رمز FCM، طلب الموافقة، وتنبيه فلاتر لما توصل رسائل بالخلفية
+        pendingPeer = peerFrom(intent)
+        intent?.removeExtra("peer")
         val push = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.rasil/push")
+        pushChannel = push
         push.setMethodCallHandler { call, result ->
             when (call.method) {
                 "token" -> Push.token { t -> runOnUiThread { result.success(t) } }
+                // فتح التطبيق من إشعار: أي محادثة لازم تنفتح (مرة وحدة)
+                "initialPeer" -> {
+                    result.success(pendingPeer)
+                    pendingPeer = null
+                }
                 "askPermission" -> {
                     Push.askPermission(this)
                     result.success(true)
@@ -206,6 +233,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         Push.onChanged = null
+        pushChannel = null
         worker.shutdown()
         super.onDestroy()
     }

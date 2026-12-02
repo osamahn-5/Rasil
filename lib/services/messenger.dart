@@ -52,11 +52,12 @@ class Messenger {
   void start() {
     if (_sub != null) return;
     _sub = RasilConnection.instance.frames.listen(_onFrame);
-    // الإشعارات (١.٧): رسائل وصلت بالخلفية والتطبيق مفتوح → منحدّث الشاشة
-    RasilPush.start(_changed);
   }
 
   void _changed() => revision.value++;
+
+  /// شي تغيّر بالخزنة من برّا (رسائل وصلت بالخلفية عبر الإشعار): منحدّث الشاشات.
+  void refresh() => _changed();
 
   /// منبعت رمز الإشعارات للسيرفر مع كل اتصال (السيرفر بيكتبه بس إذا تغيّر).
   Future<void> _sendPushToken() async {

@@ -244,29 +244,8 @@ export class Mailbox extends DurableObject {
 
     if (msg.t === 'send') {
       const id = msg.id;
-      const reply = (r) => ws.send(JSON.stringify(r.ok ? { t: 'sent', id } : { t: 'error', id, error: r.error }));
-      if (typeof id !== 'string' || !UUID_RE.test(id)) return reply({ ok: false, error: 'bad_id' });
-      if (typeof msg.to !== 'string' || !UUID_RE.test(msg.to) || msg.to === me) {
-        return reply({ ok: false, error: 'bad_to' });
-      }
-      if (this.env.SEND_LIMIT) {
-        try {
-          const { success } = await this.env.SEND_LIMIT.limit({ key: 'send:' + me });
-          if (!success) return reply({ ok: false, error: 'too_many_requests' });
-        } catch {
-          // منكمّل
-        }
-      }
-      const body = fromB64(msg.body);
-      if (!body) return reply({ ok: false, error: 'bad_body' });
-      const box = this.env.MAILBOX.get(this.env.MAILBOX.idFromName(msg.to));
-      let r;
-      try {
-        r = await box.deliver(msg.to, me, id, body, msg.push !== false);
-      } catch {
-        r = { ok: false, error: 'retry' };
-      }
-      return reply(r);
+      const r = await this.#sendOne(me, msg);
+      return ws.send(JSON.stringify(r.ok ? { t: 'sent', id } : { t: 'error', id, error: r.error }));
     }
 
     if (msg.t === 'push') {
@@ -285,6 +264,34 @@ export class Mailbox extends DurableObject {
       // إذا لسا في رسائل ناطرة ما انبعتت، منبعت الدفعة الجاية
       this.#flush(ws);
       return;
+    }
+  }
+
+  /**
+   * رسالة من صاحب هالصندوق لحساب تاني (عبر الاتصال الدايم، أو من الخلفية بـ pull).
+   * {id, to, body, push}
+   */
+  async #sendOne(me, msg) {
+    const id = msg?.id;
+    if (typeof id !== 'string' || !UUID_RE.test(id)) return { ok: false, error: 'bad_id' };
+    if (typeof msg.to !== 'string' || !UUID_RE.test(msg.to) || msg.to === me) {
+      return { ok: false, error: 'bad_to' };
+    }
+    if (this.env.SEND_LIMIT) {
+      try {
+        const { success } = await this.env.SEND_LIMIT.limit({ key: 'send:' + me });
+        if (!success) return { ok: false, error: 'too_many_requests' };
+      } catch {
+        // منكمّل
+      }
+    }
+    const body = fromB64(msg.body);
+    if (!body) return { ok: false, error: 'bad_body' };
+    const box = this.env.MAILBOX.get(this.env.MAILBOX.idFromName(msg.to));
+    try {
+      return await box.deliver(msg.to, me, id, body, msg.push !== false);
+    } catch {
+      return { ok: false, error: 'retry' };
     }
   }
 
@@ -351,14 +358,24 @@ export class Mailbox extends DurableObject {
    * الموبايل صحي من تنبيه (١.٧) وعم يسحب رسائله بدون اتصال دايم.
    * بيمسح يلي استلمها (ack)، وبيرجّع الدفعة الجاية بالترتيب.
    */
-  async pull(ackIds) {
+  async pull(ackIds, me = null, sends = []) {
     if (Array.isArray(ackIds) && ackIds.length > 0) await this.ack(ackIds);
+    // الموبايل صحي بالخلفية وعنده شي يبعته (غالباً علامة «وصلت»): وحدة ورا التانية
+    const sent = [];
+    if (me && UUID_RE.test(me) && Array.isArray(sends)) {
+      for (const m of sends.slice(0, 5)) {
+        const r = await this.#sendOne(me, m);
+        sent.push(r.ok ? { id: m?.id, ok: true } : { id: m?.id, ok: false, error: r.error });
+        if (!r.ok) break; // الترتيب مضمون: إذا وحدة فشلت ما منبعت يلي بعدها
+      }
+    }
     this.#delMeta('push_at'); // سحب رسائله: الرسالة الجاية بتنبّهه فوراً
     const rows = this.sql
       .exec('SELECT seq, id, sender, body FROM messages ORDER BY seq LIMIT ?', SEND_BATCH + 1)
       .toArray();
     const more = rows.length > SEND_BATCH;
     return {
+      sent,
       msgs: rows.slice(0, SEND_BATCH).map((r) => ({
         seq: r.seq,
         id: r.id,

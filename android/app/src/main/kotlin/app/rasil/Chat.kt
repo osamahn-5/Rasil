@@ -609,6 +609,28 @@ object Chat {
         }
     }
 
+    /**
+     * للإشعار (١.٧): آخر الرسائل يلي ما انقرت من هالشخص (الأقدم أول)، وعددها كلها.
+     */
+    @Synchronized
+    fun unreadPreview(ctx: Context, peer: String, limit: Int): Pair<List<String>, Int> {
+        val d = db(ctx)
+        val lines = d.rawQuery(
+            "SELECT body FROM (SELECT body, pos FROM messages WHERE peer = ? AND dir = $IN AND status = 0 " +
+                "ORDER BY pos DESC LIMIT ${limit.coerceIn(1, 20)}) ORDER BY pos ASC",
+            arrayOf(peer),
+        ).use { c ->
+            val out = mutableListOf<String>()
+            while (c.moveToNext()) out.add(c.getString(0))
+            out
+        }
+        val total = d.rawQuery(
+            "SELECT COUNT(*) FROM messages WHERE peer = ? AND dir = $IN AND status = 0",
+            arrayOf(peer),
+        ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+        return lines to total
+    }
+
     /** كم شي ناطر ينبعت (للفحص). */
     @Synchronized
     fun pendingCount(ctx: Context): Int =

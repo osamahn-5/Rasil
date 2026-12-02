@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
 
+import '../../services/chat_store.dart';
 import '../../services/connection.dart';
 import '../../services/messenger.dart';
+import '../../services/push.dart';
+import '../chat/chat_screen.dart';
 import '../../theme/rasil_widgets.dart';
 import '../../widgets/common.dart';
 import 'calls_tab.dart';
@@ -27,6 +30,21 @@ class _HomeShellState extends State<HomeShell> {
     RasilConnection.instance.start();
     // الرسائل: الإرسال والاستلام عبر الاتصال (١.٦ب)
     Messenger.instance.start();
+    // الإشعارات (١.٧): تحديث الشاشة، وفتح المحادثة لما ينضغط الإشعار
+    RasilPush.start(onChanged: Messenger.instance.refresh, onOpen: _openChat);
+  }
+
+  /// فتح محادثة من إشعار: منرجع للشاشة الرئيسية ومنفتحها.
+  Future<void> _openChat(String peer) async {
+    Contact? c;
+    try {
+      c = await ChatStore.contact(peer);
+    } catch (_) {}
+    if (!mounted) return;
+    final nav = Navigator.of(context);
+    nav.popUntil((r) => r.isFirst);
+    setState(() => _index = 1);
+    nav.push(MaterialPageRoute<void>(builder: (_) => ChatScreen(peer: peer, title: c?.title)));
   }
 
   @override

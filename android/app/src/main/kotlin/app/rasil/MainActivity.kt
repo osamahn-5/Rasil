@@ -140,6 +140,27 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+        // الإشعارات (١.٧): رمز FCM، طلب الموافقة، وتنبيه فلاتر لما توصل رسائل بالخلفية
+        val push = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.rasil/push")
+        push.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "token" -> Push.token { t -> runOnUiThread { result.success(t) } }
+                "askPermission" -> {
+                    Push.askPermission(this)
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
+        Push.onChanged = {
+            runOnUiThread {
+                try {
+                    push.invokeMethod("changed", null)
+                } catch (_: Exception) {
+                }
+            }
+        }
+
         // أدوات الجهاز: معرّف الجهاز (لحدود التسجيل)، فتح رابط، ومجلد ملفات التطبيق
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.rasil/device")
             .setMethodCallHandler { call, result ->
@@ -171,7 +192,20 @@ class MainActivity : FlutterActivity() {
             }
     }
 
+    override fun onResume() {
+        super.onResume()
+        Push.visible = true
+        // المستخدم فتح التطبيق: الإشعارات القديمة ما عاد إلها لزوم
+        Push.clearAll(applicationContext)
+    }
+
+    override fun onPause() {
+        Push.visible = false
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        Push.onChanged = null
         worker.shutdown()
         super.onDestroy()
     }

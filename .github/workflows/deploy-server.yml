@@ -110,6 +110,24 @@ jobs:
         if: steps.secrets.outputs.ready == 'true'
         run: $WRANGLER deploy
 
+      # ١.٧: ملف حساب خدمة Firebase بينتقل من GitHub Secrets لـ Cloudflare Secrets.
+      # ما بينكتب بأي ملف ولا بيطلع بالسجل (GitHub بيخفيه).
+      - name: انقل مفتاح الإشعارات لكلاود فلير
+        if: steps.secrets.outputs.ready == 'true'
+        env:
+          FCM_SA: ${{ secrets.FCM_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$FCM_SA" ]; then
+            echo "ℹ️ FCM_SERVICE_ACCOUNT مو موجود بـ GitHub Secrets: الإشعارات رح تضل مطفية"
+            exit 0
+          fi
+          if ! printf '%s' "$FCM_SA" | jq -e '.client_email and .private_key and .project_id' > /dev/null 2>&1; then
+            echo "::error title=FCM::FCM_SERVICE_ACCOUNT مو ملف JSON صحيح لحساب خدمة. لازم تنسخ الملف كامل من أول { لآخر }"
+            exit 1
+          fi
+          printf '%s' "$FCM_SA" | $WRANGLER secret put FCM_SERVICE_ACCOUNT
+          echo "✅ مفتاح الإشعارات صار بـ Cloudflare Secrets"
+
       - name: افحص السيرفر بعد الرفع
         if: steps.secrets.outputs.ready == 'true'
         run: |
@@ -119,6 +137,11 @@ jobs:
           echo "$OUT" | jq -e '.ok == true and .db == true and .mailbox == true' > /dev/null \
             && echo "✅ السيرفر شغّال: القاعدة وصناديق البريد تمام" \
             || { echo "❌ السيرفر مو تمام"; exit 1; }
+          if echo "$OUT" | jq -e '.push == true' > /dev/null; then
+            echo "✅ الإشعارات جاهزة"
+          else
+            echo "ℹ️ الإشعارات لسا مطفية (مفتاح FCM مو موجود)"
+          fi
           if echo "$OUT" | jq -e '.bot == true' > /dev/null; then
             echo "ربط بوت تيليغرام بالسيرفر:"
             curl -s -X POST https://rasil-server.rasil-app.workers.dev/tg/setup | jq -c .

@@ -5,15 +5,18 @@
 // المرحلة ١.٥: الاتصال الدايم عبر WebSocket (socket.js).
 // المرحلة ١.٦أ: جلب المفاتيح (keys.js) وتوصيل الرسائل المشفّرة (mailbox.js).
 // المرحلة ١.٦ب: جلب المفاتيح برقم الحساب كمان (لإصلاح جلسة خربانة).
+// المرحلة ١.٧: الإشعارات («تنبيه فاضي» عبر FCM بـ push.js) وسحب الرسائل (inbox.js).
 // قاعدة: ما منسجّل عناوين IP ولا محتوى ولا مين حكى مع مين.
 
 export { Mailbox } from './mailbox.js';
 import { accountCreate } from './account.js';
+import { inboxPull } from './inbox.js';
+import { pushReady } from './push.js';
 import { keysBundle } from './keys.js';
 import { openSocket } from './socket.js';
 import { cleanup, registerStart, registerVerify, setupWebhook, telegramWebhook } from './register.js';
 
-const VERSION = '0.5.2';
+const VERSION = '0.6.0';
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -65,6 +68,7 @@ export default {
           db,
           mailbox,
           bot: !!env.TELEGRAM_BOT_TOKEN,
+          push: pushReady(env),
           time: new Date().toISOString(),
         },
         db && mailbox ? 200 : 503,
@@ -85,6 +89,8 @@ export default {
           return accountCreate(request, env);
         case '/v1/keys/bundle':
           return keysBundle(request, env);
+        case '/v1/inbox':
+          return inboxPull(request, env);
         case '/tg/webhook':
           return telegramWebhook(request, env);
       }

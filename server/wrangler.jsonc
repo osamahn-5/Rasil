@@ -38,9 +38,12 @@
     // جلب مفاتيح الناس: ٣٠ بالدقيقة لكل حساب (ضد فحص الأرقام بالجملة)
     { "name": "KEYS_LIMIT", "namespace_id": "1304", "simple": { "limit": 30, "period": 60 } },
     // إرسال الرسائل: ٦٠ بالدقيقة لكل حساب (ضد الإزعاج)
-    { "name": "SEND_LIMIT", "namespace_id": "1305", "simple": { "limit": 60, "period": 60 } }
+    { "name": "SEND_LIMIT", "namespace_id": "1305", "simple": { "limit": 60, "period": 60 } },
+    // سحب الرسائل بعد الإشعار: ٣٠ بالدقيقة لكل حساب
+    { "name": "INBOX_LIMIT", "namespace_id": "1306", "simple": { "limit": 30, "period": 60 } }
   ]
 
-  // الأسرار (بتنحط من لوحة كلاود فلير، مو هون):
-  //   TELEGRAM_BOT_TOKEN
+  // الأسرار (بـ Cloudflare Secrets، مو هون):
+  //   TELEGRAM_BOT_TOKEN      (من لوحة كلاود فلير)
+  //   FCM_SERVICE_ACCOUNT     (بينتقل لحاله من GitHub Secrets وقت الرفع)
 }

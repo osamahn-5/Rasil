@@ -346,10 +346,10 @@ object Chat {
     @Synchronized
     fun nextOutgoing(ctx: Context): Map<String, Any?>? {
         val d = db(ctx)
-        val row = d.rawQuery("SELECT id, peer, content FROM outbox ORDER BY seq LIMIT 1", arrayOf<String>())
-            .use { c -> if (c.moveToFirst()) Triple(c.getString(0), c.getString(1), c.getString(2)) else null }
+        val row = d.rawQuery("SELECT id, peer, content, kind FROM outbox ORDER BY seq LIMIT 1", arrayOf<String>())
+            .use { c -> if (c.moveToFirst()) listOf(c.getString(0), c.getString(1), c.getString(2), c.getString(3)) else null }
             ?: return null
-        val (id, peer, content) = row
+        val (id, peer, content, kind) = row
         return tx(d) {
             val store = VaultStore(d)
             if (!store.containsSession(addr(peer))) {
@@ -366,7 +366,8 @@ object Chat {
             out[0] = type.toByte()
             System.arraycopy(ser, 0, out, 1, ser.size)
             d.execSQL("UPDATE outbox SET tried = 1 WHERE id = ?", arrayOf<Any>(id))
-            mapOf("id" to id, "peer" to peer, "body" to b64(out))
+            // push: بس الرسائل النصية بتصحّي موبايل المستلم بإشعار (١.٧)، العلامات لا
+            mapOf("id" to id, "peer" to peer, "body" to b64(out), "push" to (kind == "t"))
         }
     }
 

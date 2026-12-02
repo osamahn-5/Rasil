@@ -16,6 +16,11 @@ if (hasReleaseKey) {
     keystoreProperties.load(FileInputStream(keystorePropertiesFile))
 }
 
+// إعدادات Firebase للإشعارات (١.٧): من GitHub Secrets وقت البناء بس، ولا شي منها بالريبو.
+// إذا مش موجودة (متل الفحص)، التطبيق بيشتغل عادي بدون إشعارات.
+fun firebaseValue(name: String): String =
+    (System.getenv(name) ?: "").trim().filter { it.isLetterOrDigit() || it in ":_.-" }
+
 android {
     namespace = "app.rasil"
     // SQLCipher بيطلب compileSdk 37 أو أحدث (هاد بس للبناء، ما بيغيّر شي عالموبايلات)
@@ -50,6 +55,15 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+
+        buildConfigField("String", "FIREBASE_PROJECT_ID", "\"${firebaseValue("FIREBASE_PROJECT_ID")}\"")
+        buildConfigField("String", "FIREBASE_SENDER_ID", "\"${firebaseValue("FIREBASE_SENDER_ID")}\"")
+        buildConfigField("String", "FIREBASE_API_KEY", "\"${firebaseValue("FIREBASE_API_KEY")}\"")
+        buildConfigField("String", "FIREBASE_APP_ID", "\"${firebaseValue("FIREBASE_APP_ID")}\"")
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     signingConfigs {
@@ -94,5 +108,7 @@ dependencies {
     // قاعدة بيانات مشفّرة بالكامل على الموبايل (SQLCipher)
     implementation("net.zetetic:sqlcipher-android:4.18.0@aar")
     implementation("androidx.sqlite:sqlite:2.7.0")
+    // الإشعارات (١.٧): Firebase Cloud Messaging بس (بدون Analytics ولا غيره)
+    implementation("com.google.firebase:firebase-messaging:25.0.1")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 }

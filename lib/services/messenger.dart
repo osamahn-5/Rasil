@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import 'chat_store.dart';
 import 'connection.dart';
+import 'push.dart';
 
 /// خدمة الرسائل (المرحلة ١.٦ب): بين الخزنة (Kotlin) والاتصال الدايم.
 ///
@@ -51,9 +52,17 @@ class Messenger {
   void start() {
     if (_sub != null) return;
     _sub = RasilConnection.instance.frames.listen(_onFrame);
+    // الإشعارات (١.٧): رسائل وصلت بالخلفية والتطبيق مفتوح → منحدّث الشاشة
+    RasilPush.start(_changed);
   }
 
   void _changed() => revision.value++;
+
+  /// منبعت رمز الإشعارات للسيرفر مع كل اتصال (السيرفر بيكتبه بس إذا تغيّر).
+  Future<void> _sendPushToken() async {
+    final t = await RasilPush.token();
+    if (t != null) RasilConnection.instance.send({'t': 'push', 'token': t});
+  }
 
   // ───────────── الإرسال ─────────────
 
@@ -115,7 +124,7 @@ class Messenger {
           continue;
         }
 
-        final result = await _sendOne(id, peer, row['body'] as String);
+        final result = await _sendOne(id, peer, row['body'] as String, row['push'] != false);
         if (result == 'sent') {
           await ChatStore.markSent(id);
           _changed();
@@ -136,11 +145,13 @@ class Messenger {
     if (retryLater && RasilConnection.instance.isOnline) _schedulePump(_retryDelay);
   }
 
-  Future<String> _sendOne(String id, String peer, String body) async {
+  Future<String> _sendOne(String id, String peer, String body, bool push) async {
     final done = Completer<String>();
     _waitingId = id;
     _waiting = done;
-    if (!RasilConnection.instance.send({'t': 'send', 'id': id, 'to': peer, 'body': body})) {
+    // push: false للعلامات (وصلت/انقرت)، حتى ما نصحّي موبايل الطرف التاني عالفاضي
+    final msg = {'t': 'send', 'id': id, 'to': peer, 'body': body, if (!push) 'push': false};
+    if (!RasilConnection.instance.send(msg)) {
       _waiting = null;
       return 'offline';
     }
@@ -158,6 +169,7 @@ class Messenger {
     switch (f['t']) {
       case 'ready':
         pump();
+        _sendPushToken();
       case 'sent':
         if (f['id'] == _waitingId && _waiting?.isCompleted == false) _waiting!.complete('sent');
       case 'error':

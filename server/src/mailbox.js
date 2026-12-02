@@ -10,14 +10,23 @@
 //                    {t:'msg', seq, id, from, body}
 //                    {t:'sent', id} / {t:'error', id, error}
 // السيرفر ما بيعرف شو جوّا الرسالة: نص؟ تأكيد قراءة؟ تعديل؟ كلها body مشفّر.
+//
+// ١.٧ الإشعارات:
+//   موبايل ← سيرفر:  {t:'push', token}            رمز FCM لهالموبايل (أو '' لإلغائه)
+//                    {t:'send', ..., push:false}  رسالة ما بدها تنبيه (علامات وصلت/انقرت)
+//   إذا وصلت رسالة وصاحب الصندوق مو متصل: «تنبيه فاضي» واحد بالدقيقة بالكتير.
+//   الموبايل بيصحى وبيسحب رسائله بـ POST /v1/inbox (pull هون).
 
 import { DurableObject } from 'cloudflare:workers';
+import { sendWake } from './push.js';
 
 const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // ٣٠ يوم
 const CLEANUP_EVERY_MS = 24 * 60 * 60 * 1000; // تنظيف مرة باليوم
 const MAX_BODY_BYTES = 64 * 1024; // رسالة نصية مشفّرة ما بتوصل لهالحجم
 const MAX_FRAME = 96 * 1024; // أكبر رسالة JSON عبر الاتصال (base64 بيكبّر الحجم ٣٣٪)
 const SEND_BATCH = 50; // كم رسالة ناطرة منبعت دفعة وحدة
+const PUSH_EVERY_MS = 60 * 1000; // تنبيه واحد بالدقيقة بالكتير لنفس الشخص (إذا ما سحب رسائله)
+const SOCKET_STALE_MS = 45 * 1000; // الموبايل بيبعت ping كل ٢٥ ثانية: إذا سكت ٤٥ ثانية فالاتصال ميت
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 function toB64(bytes) {
@@ -84,8 +93,9 @@ export class Mailbox extends DurableObject {
     const [client, server] = Object.values(pair);
     // acceptWebSocket (مو accept): بيخلّي الصندوق ينام والاتصال مفتوح
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ me });
+    server.serializeAttachment({ me, at: Date.now() });
     this.#setMeta('active', '1');
+    this.#delMeta('push_at'); // صار متصل: التنبيه الجاي (إذا راح) بيطلع فوراً
     const pending = this.sql.exec('SELECT COUNT(*) AS n FROM messages').one().n;
     server.send(JSON.stringify({ t: 'ready', pending }));
     this.#flush(server);
@@ -121,6 +131,46 @@ export class Mailbox extends DurableObject {
     return this.ctx.getWebSockets()[0] || null;
   }
 
+  /**
+   * هل صاحب الصندوق متصل فعلاً؟ الاتصال ممكن يكون ميت بدون ما ينسكّر (النت راح فجأة).
+   * منعرف من آخر «pong» ردّ عليه كلاود فلير لحاله (بدون ما يصحّي الصندوق).
+   */
+  #liveSocket() {
+    const ws = this.#socket();
+    if (!ws) return null;
+    let last = ws.deserializeAttachment()?.at || 0;
+    try {
+      const pinged = this.ctx.getWebSocketAutoResponseTimestamp(ws);
+      if (pinged) last = Math.max(last, pinged.getTime());
+    } catch {
+      // منكمّل بوقت الاتصال
+    }
+    return Date.now() - last < SOCKET_STALE_MS ? ws : null;
+  }
+
+  #delMeta(k) {
+    if (this.#getMeta(k) !== null) this.sql.exec('DELETE FROM meta WHERE k = ?', k);
+  }
+
+  /**
+   * «تنبيه فاضي» لموبايل صاحب الصندوق، إذا مو متصل وما نبّهناه بآخر دقيقة.
+   * بيشتغل بالخلفية (ما بيأخّر جواب «انبعتت» للمرسل).
+   */
+  #maybeWake() {
+    if (!this.env.FCM_SERVICE_ACCOUNT) return;
+    const token = this.#getMeta('push_token');
+    if (!token) return;
+    const last = Number(this.#getMeta('push_at') || 0);
+    if (Date.now() - last < PUSH_EVERY_MS) return;
+    this.#setMeta('push_at', String(Date.now()));
+    this.ctx.waitUntil(
+      sendWake(this.env, token).then((r) => {
+        // التطبيق انمسح أو الرمز تغيّر: منشيله (بيرجع يبعت الجديد أول ما يتصل)
+        if (r === 'gone' && this.#getMeta('push_token') === token) this.#delMeta('push_token');
+      }),
+    );
+  }
+
   #getMeta(k) {
     const row = this.sql.exec('SELECT v FROM meta WHERE k = ?', k).toArray()[0];
     return row ? row.v : null;
@@ -150,7 +200,7 @@ export class Mailbox extends DurableObject {
    * رسالة جاية من حساب تاني (من صندوقه، RPC). بتنحفظ بالترتيب،
    * وإذا صاحب الصندوق متصل هلأ بتوصله فوراً.
    */
-  async deliver(myId, from, id, body) {
+  async deliver(myId, from, id, body, push = true) {
     if (!UUID_RE.test(myId) || !UUID_RE.test(from)) return { ok: false, error: 'bad_account' };
     if (!(await this.#isActive(myId))) return { ok: false, error: 'not_on_rasil' };
     let stored;
@@ -160,13 +210,17 @@ export class Mailbox extends DurableObject {
       return { ok: false, error: e.message };
     }
     await this.#ensureAlarm();
-    const ws = this.#socket();
-    if (ws && stored) {
+    if (!stored) return { ok: true }; // نفس الرسالة مرة تانية: ولا شي جديد
+    const ws = this.#liveSocket();
+    if (ws) {
       try {
         this.#flush(ws); // بالترتيب، حتى لو في رسائل أقدم لسا ما انبعتت
       } catch {
-        // الاتصال مات: الرسالة محفوظة وبتوصل وقت يرجع
+        // الاتصال مات: الرسالة محفوظة، ومنصحّي الموبايل
+        if (push) this.#maybeWake();
       }
+    } else if (push) {
+      this.#maybeWake();
     }
     return { ok: true };
   }
@@ -208,11 +262,22 @@ export class Mailbox extends DurableObject {
       const box = this.env.MAILBOX.get(this.env.MAILBOX.idFromName(msg.to));
       let r;
       try {
-        r = await box.deliver(msg.to, me, id, body);
+        r = await box.deliver(msg.to, me, id, body, msg.push !== false);
       } catch {
         r = { ok: false, error: 'retry' };
       }
       return reply(r);
+    }
+
+    if (msg.t === 'push') {
+      // رمز FCM لهالموبايل. منكتبه بس إذا تغيّر (كتابة وحدة نادراً)
+      const token = msg.token;
+      if (token === '') {
+        this.#delMeta('push_token');
+      } else if (typeof token === 'string' && token.length >= 20 && token.length <= 4096 && /^[\x21-\x7e]+$/.test(token)) {
+        this.#setMeta('push_token', token);
+      }
+      return;
     }
 
     if (msg.t === 'ack') {
@@ -280,6 +345,28 @@ export class Mailbox extends DurableObject {
       .exec('SELECT seq, id, body FROM messages ORDER BY seq LIMIT ?', n)
       .toArray()
       .map((r) => ({ seq: r.seq, id: r.id, body: new Uint8Array(r.body) }));
+  }
+
+  /**
+   * الموبايل صحي من تنبيه (١.٧) وعم يسحب رسائله بدون اتصال دايم.
+   * بيمسح يلي استلمها (ack)، وبيرجّع الدفعة الجاية بالترتيب.
+   */
+  async pull(ackIds) {
+    if (Array.isArray(ackIds) && ackIds.length > 0) await this.ack(ackIds);
+    this.#delMeta('push_at'); // سحب رسائله: الرسالة الجاية بتنبّهه فوراً
+    const rows = this.sql
+      .exec('SELECT seq, id, sender, body FROM messages ORDER BY seq LIMIT ?', SEND_BATCH + 1)
+      .toArray();
+    const more = rows.length > SEND_BATCH;
+    return {
+      msgs: rows.slice(0, SEND_BATCH).map((r) => ({
+        seq: r.seq,
+        id: r.id,
+        from: r.sender,
+        body: toB64(new Uint8Array(r.body)),
+      })),
+      more,
+    };
   }
 
   /** صاحب الصندوق أكّد إنو استلمها: منمسحها فوراً. */

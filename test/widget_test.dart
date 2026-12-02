@@ -66,6 +66,13 @@ void main() {
       AppSession.verifiedPhone = '';
       AppSession.name = '';
     });
+    // خزنة وهمية فاضية
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('app.rasil/chat'),
+      (call) async => call.method == 'chats' ? <Object?>[] : null,
+    );
+    addTearDown(() => tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(const MethodChannel('app.rasil/chat'), null));
     await tester.pumpWidget(const RasilApp());
     await tester.pumpAndSettle();
     expect(find.text('لا توجد محادثات بعد.'), findsOneWidget);

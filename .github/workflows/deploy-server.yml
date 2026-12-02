@@ -98,7 +98,13 @@ jobs:
 
       - name: طبّق تحديثات جداول القاعدة
         if: steps.secrets.outputs.ready == 'true'
-        run: $WRANGLER d1 migrations apply rasil-db --remote
+        run: |
+          set -o pipefail
+          $WRANGLER d1 migrations apply rasil-db --remote 2>&1 | tee /tmp/mig.log || {
+            msg=$(tail -25 /tmp/mig.log | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=migrations::$msg"
+            exit 1
+          }
 
       - name: ارفع السيرفر
         if: steps.secrets.outputs.ready == 'true'

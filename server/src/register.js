@@ -281,7 +281,7 @@ async function onContact(env, msg, chatId) {
     return;
   }
   const s = await env.DB.prepare(
-    `SELECT id, phone, created_at, code_at FROM verify_sessions
+    `SELECT id, phone, created_at, code_at, code_hash FROM verify_sessions
      WHERE tg_chat_id = ? AND verified_at IS NULL
      ORDER BY created_at DESC LIMIT 1`,
   )
@@ -291,8 +291,18 @@ async function onContact(env, msg, chatId) {
     await say(env, chatId, 'لا يوجد طلب تحقق حالي. ارجع إلى التطبيق واطلب رابطاً جديداً.', NO_KEYBOARD);
     return;
   }
-  // إذا انبعتله رمز من أقل من دقيقة، ما منبعت غيره (سكوت)
-  if (s.code_at && s.code_at + 60 > now()) return;
+  // إذا انبعتله رمز ولسا صالح، ما منغيّره: نفس الرمز بيضل ١٠ دقايق
+  if (s.code_at && s.code_hash && s.code_at + CODE_TTL > now()) {
+    if (s.code_at + 60 > now()) return; // لسا هلأ بعتناه (سكوت)
+    const mins = Math.max(1, Math.ceil((s.code_at + CODE_TTL - now()) / 60));
+    await say(
+      env,
+      chatId,
+      `أُرسل إليك رمز التحقق في رسالة سابقة هنا، وما زال صالحاً لمدة ${mins} دقيقة تقريباً.\nارجع إلى رَسيل واكتبه. إن أردت رمزاً جديداً فاضغط «إعادة الإرسال» في التطبيق.`,
+      NO_KEYBOARD,
+    );
+    return;
+  }
   const shared = normalizePhone(String(c.phone_number || ''));
   if (shared !== s.phone) {
     await say(
@@ -346,8 +356,37 @@ export async function registerStart(request, env) {
   const locked = await lockedUntil(env, phone);
   if (locked) return fail('phone_locked', 429, { retry_after: locked - now() });
 
-  // ٣ أرقام مختلفة لكل موبايل خلال ٢٤ ساعة
   const dev = await sha256('dev:' + deviceId);
+
+  // نفس الرقم من نفس الموبايل وفي جلسة لسا صالحة: منرجّع نفسها (والرمز يلي وصله بيضل صالح).
+  // «إعادة إرسال» (resend) بس بتعمل جلسة ورمز جديد. ما بتنحسب من حدود المحاولات.
+  if (body?.resend !== true) {
+    const old = await env.DB.prepare(
+      `SELECT id, created_at, code_at, code_hash FROM verify_sessions
+       WHERE phone = ? AND device_hash = ? AND verified_at IS NULL
+       ORDER BY created_at DESC LIMIT 1`,
+    )
+      .bind(phone, dev)
+      .first();
+    const t = now();
+    const alive =
+      old &&
+      (old.code_at
+        ? old.code_hash && old.code_at + CODE_TTL > t
+        : old.created_at + SESSION_TTL > t);
+    if (alive) {
+      return json({
+        ok: true,
+        session_id: old.id,
+        phone,
+        bot_url: `https://t.me/${BOT_USERNAME}?start=${old.id}`,
+        code_sent: !!old.code_at,
+        expires_in: old.code_at ? old.code_at + CODE_TTL - t : old.created_at + SESSION_TTL - t,
+      });
+    }
+  }
+
+  // ٣ أرقام مختلفة لكل موبايل خلال ٢٤ ساعة
   const pairKey = `devphone:${dev}:${await sha256(phone)}`;
   const pair = await getLimit(env, pairKey, DAY);
   if (!pair.count) {
@@ -371,9 +410,9 @@ export async function registerStart(request, env) {
 
   const id = randomToken(24); // 32 حرف، بيتسع برابط تيليغرام
   await env.DB.prepare(
-    'INSERT INTO verify_sessions (id, phone, attempts, created_at) VALUES (?, ?, 0, ?)',
+    'INSERT INTO verify_sessions (id, phone, attempts, created_at, device_hash) VALUES (?, ?, 0, ?, ?)',
   )
-    .bind(id, phone, now())
+    .bind(id, phone, now(), dev)
     .run();
 
   return json({
@@ -381,6 +420,7 @@ export async function registerStart(request, env) {
     session_id: id,
     phone,
     bot_url: `https://t.me/${BOT_USERNAME}?start=${id}`,
+    code_sent: false,
     expires_in: SESSION_TTL,
   });
 }

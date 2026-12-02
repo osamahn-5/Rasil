@@ -6,11 +6,19 @@ import 'server_check.dart' show kServerUrl;
 
 /// جواب السيرفر بعد طلب التسجيل.
 class RegisterStart {
-  const RegisterStart({required this.sessionId, required this.botUrl, required this.phone});
+  const RegisterStart({
+    required this.sessionId,
+    required this.botUrl,
+    required this.phone,
+    this.codeSent = false,
+  });
 
   final String sessionId;
   final String botUrl;
   final String phone;
+
+  /// الرمز انبعت قبل على تيليغرام ولسا صالح (رجع كتب رقمه بعد ما انسكّر التطبيق).
+  final bool codeSent;
 }
 
 /// جواب السيرفر بعد ما الرمز طلع صح.
@@ -99,15 +107,23 @@ Future<Map<String, dynamic>> _post(String path, Map<String, dynamic> body) async
 }
 
 /// بيطلب جلسة تحقق، وبيرجّع رابط البوت.
+/// إذا في جلسة لسا صالحة لنفس الرقم من نفس الموبايل، السيرفر بيرجّعها هي (نفس الرمز).
+/// resend: true = رمز جديد (زر «إعادة الإرسال» بس).
 Future<RegisterStart> startRegistration({
   required String phone,
   required String deviceId,
+  bool resend = false,
 }) async {
-  final d = await _post('/v1/register/start', {'phone': phone, 'device_id': deviceId});
+  final d = await _post('/v1/register/start', {
+    'phone': phone,
+    'device_id': deviceId,
+    if (resend) 'resend': true,
+  });
   return RegisterStart(
     sessionId: d['session_id'] as String,
     botUrl: d['bot_url'] as String,
     phone: d['phone'] as String,
+    codeSent: d['code_sent'] == true,
   );
 }
 

@@ -83,10 +83,15 @@ class _RegisterScreenState extends State<RegisterScreen> {
       AppSession.countryCode = _code;
       AppSession.phone = digits;
       if (!mounted) return;
-      // منفتح البوت مباشرة، ومنروح لشاشة الرمز
-      final opened = await openTelegram(start.botUrl);
-      if (!mounted) return;
-      if (!opened) showRasilSnack(context, 'تعذّر فتح تيليغرام. تأكد أنه مثبّت على جهازك.');
+      if (start.codeSent) {
+        // الرمز وصله قبل ولسا صالح: ما منفتح تيليغرام، بيكتب نفس الرمز
+        showRasilSnack(context, 'أُرسل إليك الرمز سابقاً على تيليغرام، وما زال صالحاً.');
+      } else {
+        // منفتح البوت مباشرة، ومنروح لشاشة الرمز
+        final opened = await openTelegram(start.botUrl);
+        if (!mounted) return;
+        if (!opened) showRasilSnack(context, 'تعذّر فتح تيليغرام. تأكد أنه مثبّت على جهازك.');
+      }
       await Navigator.of(context).push(
         MaterialPageRoute<void>(builder: (_) => VerifyScreen(start: start)),
       );

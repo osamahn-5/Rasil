@@ -75,6 +75,7 @@ class _VerifyScreenState extends State<VerifyScreen> {
       final next = await startRegistration(
         phone: _start.phone,
         deviceId: await deviceId(),
+        resend: true,
       );
       if (!mounted) return;
       setState(() {

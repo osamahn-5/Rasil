@@ -38,8 +38,12 @@ class RasilConnection with WidgetsBindingObserver {
   static bool autoStart = true;
 
   static const _pingEvery = Duration(seconds: 25);
+  // محاولة الاتصال كلها (DNS + TLS + الترقية) لازم تخلص بهالوقت، وإلا منعيد
+  static const _connectTimeout = Duration(seconds: 20);
+  // بعد ما ينفتح الخط، السيرفر لازم يقول «ready» بهالوقت، وإلا الخط معلّق
+  static const _readyWait = Duration(seconds: 15);
   static const _pongWait = Duration(seconds: 10);
-  static const _maxBackoffSeconds = 60;
+  static const _maxBackoffSeconds = 30;
 
   final ValueNotifier<ConnState> state = ValueNotifier(ConnState.idle);
 
@@ -75,10 +79,13 @@ class RasilConnection with WidgetsBindingObserver {
   Timer? _retryTimer;
   Timer? _pingTimer;
   Timer? _pongTimer;
+  Timer? _readyTimer;
   int _attempt = 0;
   int _generation = 0;
   bool _wanted = false;
-  bool _connecting = false;
+  /// رقم المحاولة الجارية هلأ (0 = ما في محاولة).
+  int _inflight = 0;
+  bool get _connecting => _inflight != 0;
   bool _started = false;
   final _random = Random();
 
@@ -102,7 +109,14 @@ class RasilConnection with WidgetsBindingObserver {
       _wanted = true;
       _attempt = 0;
       _retryTimer?.cancel();
-      if (_ws == null) _connect();
+      if (_ws == null) {
+        if (_inflight != 0) {
+          // في محاولة قديمة معلّقة من قبل الخلفية: منلغيها ومنبلّش وحدة جديدة
+          _generation++;
+          _inflight = 0;
+        }
+        _connect();
+      }
     } else if (s == AppLifecycleState.paused || s == AppLifecycleState.detached) {
       _wanted = false;
       _retryTimer?.cancel();
@@ -113,9 +127,9 @@ class RasilConnection with WidgetsBindingObserver {
 
   Future<void> _connect() async {
     if (!_wanted || _ws != null || _connecting) return;
-    _connecting = true;
     state.value = ConnState.connecting;
     final gen = ++_generation;
+    _inflight = gen;
     try {
       final creds = await AppSession.credentials();
       if (creds == null) {
@@ -125,16 +139,31 @@ class RasilConnection with WidgetsBindingObserver {
       }
       final auth = base64Encode(utf8.encode('${creds.accountId}:${creds.secret}'));
       final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
-      final ws = await WebSocket.connect(
+      final pending = WebSocket.connect(
         _url.toString(),
         headers: {'authorization': 'Basic $auth'},
         customClient: client,
       );
+      final ws = await pending.timeout(_connectTimeout, onTimeout: () {
+        // إذا خلص متأخر، منسكّره حتى ما ياخد مكان اتصالنا الجديد بالسيرفر
+        pending.then((late) => late.close(1000)).catchError((_) {});
+        throw TimeoutException('connect');
+      });
       if (gen != _generation || !_wanted) {
-        await ws.close(1000);
+        // انلغت هالمحاولة بالنص (التطبيق راح عالخلفية ورجع): منسكّرها،
+        // وإذا لسا بدنا اتصال، منبلّش محاولة جديدة (قبل كانت تعلق هون عند «جاري الاتصال»)
+        try {
+          await ws.close(1000);
+        } catch (_) {}
+        if (_inflight == gen) _inflight = 0;
+        if (_wanted && _ws == null && _inflight == 0) _scheduleRetry(fast: true);
         return;
       }
       _ws = ws;
+      _readyTimer?.cancel();
+      _readyTimer = Timer(_readyWait, () {
+        if (_ws == ws && state.value != ConnState.online) _lost(ws);
+      });
       ws.listen(
         (data) => _onData(ws, data),
         onDone: () => _lost(ws),
@@ -145,7 +174,7 @@ class RasilConnection with WidgetsBindingObserver {
     } catch (_) {
       _scheduleRetry();
     } finally {
-      _connecting = false;
+      if (_inflight == gen) _inflight = 0;
     }
   }
 
@@ -159,6 +188,7 @@ class RasilConnection with WidgetsBindingObserver {
       final msg = jsonDecode(data);
       if (msg is! Map<String, dynamic>) return;
       if (msg['t'] == 'ready') {
+        _readyTimer?.cancel();
         _attempt = 0;
         state.value = ConnState.online;
       }
@@ -195,6 +225,7 @@ class RasilConnection with WidgetsBindingObserver {
     if (_ws != null) _frames.add(const {'t': '_down'});
     _pingTimer?.cancel();
     _pongTimer?.cancel();
+    _readyTimer?.cancel();
     final ws = _ws;
     _ws = null;
     _generation++;
@@ -205,12 +236,14 @@ class RasilConnection with WidgetsBindingObserver {
     }
   }
 
-  void _scheduleRetry() {
+  void _scheduleRetry({bool fast = false}) {
     if (!_wanted) return;
     state.value = ConnState.connecting;
-    final seconds = min(_maxBackoffSeconds, 1 << min(_attempt, 6));
+    // أول ٣ محاولات سريعة (ثانية، ٢، ٤)، وبعدها لحد ٣٠ ثانية بالكتير.
+    // والتطبيق قدّامك: أي رجوع للتطبيق بيعيد المحاولة فوراً (wake).
+    final seconds = fast ? 0 : min(_maxBackoffSeconds, 1 << min(_attempt, 5));
     _attempt++;
-    final jitter = Duration(milliseconds: _random.nextInt(1000));
+    final jitter = Duration(milliseconds: _random.nextInt(800));
     _retryTimer?.cancel();
     _retryTimer = Timer(Duration(seconds: seconds) + jitter, _connect);
   }

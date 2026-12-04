@@ -75,6 +75,46 @@ object Chat {
         )
         // رسائل وصلتنا وما قدرنا نفكها (منطلب إعادتها)
         d.execSQL("CREATE TABLE IF NOT EXISTS failed_in (id TEXT PRIMARY KEY, peer TEXT NOT NULL)")
+        repairOrder(d)
+    }
+
+    /**
+     * إصلاح لمرة وحدة (dev-69): النسخ القديمة كانت تحط الرسالة الواردة حسب عدّاد المرسل،
+     * فإذا الطرف التاني رجع سجّل (العدّاد رجع من الصفر)، رسائله الجديدة كانت تنحشر
+     * بنص المحادثة القديمة وما تبيّن تحت. هون منرجّع ترتيب كل محادثة حسب الوقت.
+     */
+    private fun repairOrder(d: SQLiteDatabase) {
+        val done = d.rawQuery("SELECT 1 FROM meta WHERE k = 'chat_order_v2'", arrayOf<String>()).use { it.moveToFirst() }
+        if (done) return
+        d.beginTransaction()
+        try {
+            val peers = d.rawQuery("SELECT DISTINCT peer FROM messages", arrayOf<String>()).use { c ->
+                val out = mutableListOf<String>()
+                while (c.moveToNext()) out.add(c.getString(0))
+                out
+            }
+            for (peer in peers) {
+                val ids = d.rawQuery(
+                    "SELECT id FROM messages WHERE peer = ? ORDER BY ts ASC, pos ASC",
+                    arrayOf(peer),
+                ).use { c ->
+                    val out = mutableListOf<String>()
+                    while (c.moveToNext()) out.add(c.getString(0))
+                    out
+                }
+                ids.forEachIndexed { i, id ->
+                    d.execSQL("UPDATE messages SET pos = ? WHERE id = ?", arrayOf<Any>((i + 1).toDouble(), id))
+                }
+                d.execSQL(
+                    "UPDATE contacts SET last_pos = ? WHERE peer = ?",
+                    arrayOf<Any>(ids.size.toDouble(), peer),
+                )
+            }
+            d.execSQL("INSERT OR REPLACE INTO meta (k, v) VALUES ('chat_order_v2', X'31')")
+            d.setTransactionSuccessful()
+        } finally {
+            d.endTransaction()
+        }
     }
 
     /** حساب جديد = مفاتيح جديدة: كل المحادثات القديمة ما عاد فينا نكمّلها. */
@@ -132,19 +172,13 @@ object Chat {
             if (c.moveToFirst() && !c.isNull(0)) c.getDouble(0) + 1.0 else 1.0
         }
 
-    /** مكان رسالة واردة: بالآخر، إلا إذا في رسالة منه رقمها أكبر وصلت قبلها. */
-    private fun incomingPos(d: SQLiteDatabase, peer: String, c: Long): Double {
-        val after = d.rawQuery(
-            "SELECT MIN(pos) FROM messages WHERE peer = ? AND dir = $IN AND c > ?",
-            arrayOf(peer, c.toString()),
-        ).use { cur -> if (cur.moveToFirst() && !cur.isNull(0)) cur.getDouble(0) else null }
-            ?: return nextPos(d, peer)
-        val before = d.rawQuery(
-            "SELECT MAX(pos) FROM messages WHERE peer = ? AND pos < ?",
-            arrayOf(peer, after.toString()),
-        ).use { cur -> if (cur.moveToFirst() && !cur.isNull(0)) cur.getDouble(0) else after - 1.0 }
-        return (before + after) / 2.0
-    }
+    /**
+     * مكان رسالة واردة: دايماً بالآخر (متل واتساب وسيغنال).
+     * الترتيب مضمون من أساسه: المرسل بيبعت بالدور (outbox)، وصندوق السيرفر بيسلّم
+     * بالدور (seq). فما في داعي نعتمد على عدّاد المرسل (بيرجع من الصفر إذا رجع سجّل).
+     */
+    @Suppress("UNUSED_PARAMETER")
+    private fun incomingPos(d: SQLiteDatabase, peer: String, c: Long): Double = nextPos(d, peer)
 
     /**
      * phone موثّق (verified) = السيرفر نفسه قال إنو هالرقم لهالحساب (جبنا مفاتيحه بالرقم).

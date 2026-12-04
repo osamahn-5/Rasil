@@ -5,11 +5,13 @@ import 'package:flutter/services.dart';
 
 import '../../data/demo_data.dart' show Person;
 import '../../services/chat_store.dart';
+import '../../services/media_service.dart';
 import '../../services/messenger.dart';
 import '../../theme/rasil_palette.dart';
 import '../../theme/rasil_widgets.dart';
 import '../../widgets/common.dart';
 import '../more/contact_info_screen.dart';
+import 'media_widgets.dart';
 
 /// المحادثة الحقيقية (١.٦ب): الرسائل من الخزنة المشفّرة، والإرسال عبر Messenger.
 /// الرسالة بتطلع فوراً (ساعة صغيرة)، وبعدين ✓ انبعتت، ✓✓ وصلت، ✓✓ ذهبي انقرت.
@@ -44,6 +46,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   // متصل/آخر ظهور: منسأل وقت الفتح، وكل ٣٠ ثانية والمحادثة قدّامنا
   Timer? _presenceTimer;
 
+  // الدفعة ٢: تسجيل رسالة صوتية (ضغطة مطوّلة عالمايك)
+  bool _recording = false;
+  bool _recCancel = false;
+  DateTime? _recStart;
+  Timer? _recTimer;
+
   @override
   void initState() {
     super.initState();
@@ -60,6 +68,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   void dispose() {
     _stopTyping();
     _presenceTimer?.cancel();
+    _recTimer?.cancel();
+    if (_recording) MediaService.instance.recordStop(cancel: true);
+    MediaService.instance.stopVoice();
     WidgetsBinding.instance.removeObserver(this);
     Messenger.instance.revision.removeListener(_load);
     if (Messenger.instance.openPeer == widget.peer) Messenger.instance.openPeer = null;
@@ -112,6 +123,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       final c = await ChatStore.contact(widget.peer);
       // قراءة أحدث بلّشت بعدنا: نتيجتنا قديمة
       if (!mounted || seq != _loadSeq) return;
+      // الصور والصوتيات يلي لسا ما نزلت: منزّلها لحالها
+      for (final m in msgs) {
+        if (m.media != null && !m.deleted) MediaService.instance.autoDownload(m);
+      }
       final firstContact = _contact == null && c != null;
       setState(() {
         _messages = msgs;
@@ -178,8 +193,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (!m.deleted && !blocked && _accepted) item('reply', 'رد', Icons.reply_rounded),
-                if (!m.deleted) item('copy', 'نسخ', Icons.copy_rounded),
-                if (m.editable) item('edit', 'تعديل', Icons.edit_outlined),
+                if (!m.deleted && m.text.isNotEmpty) item('copy', 'نسخ', Icons.copy_rounded),
+                if (m.textEditable) item('edit', 'تعديل', Icons.edit_outlined),
                 item('delete', 'حذف', Icons.delete_outline_rounded, color: const Color(0xFFB3423A)),
               ],
             ),
@@ -243,11 +258,114 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       if (choice == 'all') {
         final ok = await Messenger.instance.deleteForAll(widget.peer, m.id);
         if (!ok && mounted) showRasilSnack(context, 'انتهت مدة الحذف لدى الجميع.');
+        // ملفّي عالسيرفر (إذا لسا ما حدا نزّله): منمسحه كمان
+        final md = m.media;
+        if (ok && md != null && md.mid.isNotEmpty) MediaService.instance.deleteRemote(md.mid);
       } else {
         await Messenger.instance.deleteForMe(widget.peer, m.id);
       }
     } catch (_) {
       if (mounted) showRasilSnack(context, 'تعذّر حذف الرسالة.');
+    }
+  }
+
+  // ───────────── الدفعة ٢: الوسائط ─────────────
+
+  Future<void> _attach() async {
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (ctx) {
+        Widget item(String key, String label, IconData icon) => ListTile(
+              leading: Icon(icon, color: RasilPalette.navy),
+              title: Text(label, style: Theme.of(ctx).textTheme.titleMedium),
+              onTap: () => Navigator.of(ctx).pop(key),
+            );
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                item('gallery_image', 'صورة من المعرض', Icons.photo_outlined),
+                item('camera_image', 'التقاط صورة', Icons.photo_camera_outlined),
+                item('gallery_video', 'فيديو من المعرض', Icons.video_library_outlined),
+                item('camera_video', 'تصوير فيديو', Icons.videocam_outlined),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    if (choice == null || !mounted) return;
+    final kind = choice.endsWith('video') ? MediaKind.video : MediaKind.image;
+    if (kind == MediaKind.video) showRasilSnack(context, 'جارٍ تجهيز الفيديو وضغطه…');
+    PreparedMedia? p;
+    try {
+      p = await MediaService.instance.pick(kind: kind, camera: choice.startsWith('camera'));
+    } on ChatError catch (e) {
+      if (mounted) showRasilSnack(context, e.message);
+      return;
+    }
+    if (p == null || !mounted) return;
+    final caption = await Navigator.of(context).push<String>(
+      MaterialPageRoute(builder: (_) => MediaPreviewScreen(media: p!)),
+    );
+    if (caption == null || !mounted) return;
+    final reply = _reply;
+    setState(() => _reply = null);
+    try {
+      await MediaService.instance.send(widget.peer, p, caption: caption, replyTo: reply?.id);
+    } catch (_) {
+      if (mounted) showRasilSnack(context, 'تعذّر إرسال الملف.');
+    }
+  }
+
+  Future<void> _recordStart() async {
+    if (_recording) return;
+    final r = await MediaService.instance.recordStart();
+    if (!mounted) return;
+    if (r == 'permission') {
+      showRasilSnack(context, 'اسمح لرَسيل باستخدام الميكروفون، ثم اضغط مطولاً من جديد.');
+      return;
+    }
+    if (r != 'ok') {
+      showRasilSnack(context, 'تعذّر بدء التسجيل.');
+      return;
+    }
+    HapticFeedback.mediumImpact();
+    setState(() {
+      _recording = true;
+      _recCancel = false;
+      _recStart = DateTime.now();
+    });
+    _recTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  Future<void> _recordEnd() async {
+    if (!_recording) return;
+    _recTimer?.cancel();
+    final cancel = _recCancel;
+    setState(() => _recording = false);
+    final p = await MediaService.instance.recordStop(cancel: cancel);
+    if (!mounted) return;
+    if (cancel) {
+      showRasilSnack(context, 'تم إلغاء التسجيل');
+      return;
+    }
+    if (p == null) {
+      showRasilSnack(context, 'التسجيل قصير جداً.');
+      return;
+    }
+    final reply = _reply;
+    setState(() => _reply = null);
+    try {
+      await MediaService.instance.send(widget.peer, p, replyTo: reply?.id);
+    } catch (_) {
+      if (mounted) showRasilSnack(context, 'تعذّر إرسال الرسالة الصوتية.');
     }
   }
 
@@ -466,7 +584,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                 color: RasilPalette.navy),
                           ),
                           Expanded(
-                            child: TextField(
+                            child: _recording
+                                ? _RecordingLabel(
+                                    since: _recStart ?? DateTime.now(),
+                                    cancel: _recCancel,
+                                  )
+                                : TextField(
                               controller: _input,
                               focusNode: _focus,
                               minLines: 1,
@@ -487,7 +610,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                           ),
                           IconButton(
                             tooltip: 'إرفاق',
-                            onPressed: () => _soon('الإرفاق قريباً'),
+                            onPressed: _recording ? null : _attach,
                             icon: const Icon(Icons.attach_file_rounded, color: RasilPalette.navy),
                           ),
                         ],
@@ -503,17 +626,30 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       gradient: RasilPalette.blueGradient,
                       boxShadow: RasilPalette.blueGlow,
                     ),
-                    child: Material(
-                      type: MaterialType.transparency,
-                      child: InkWell(
-                        customBorder: const CircleBorder(),
-                        onTap: hasText ? _send : () => _soon('الرسائل الصوتية قريباً'),
-                        child: Icon(
-                          hasText
-                              ? (_editing != null ? Icons.check_rounded : Icons.send_rounded)
-                              : Icons.mic_none_rounded,
-                          color: Colors.white,
-                          size: 24,
+                    child: GestureDetector(
+                      // اضغط مطوّلاً عالمايك وسجّل، شيل إصبعك ليتبعت، اسحب لجنب لتلغي
+                      onLongPressStart: hasText || _editing != null ? null : (_) => _recordStart(),
+                      onLongPressMoveUpdate: hasText || _editing != null
+                          ? null
+                          : (d) {
+                              final cancel = d.offsetFromOrigin.dx.abs() > 90;
+                              if (cancel != _recCancel) setState(() => _recCancel = cancel);
+                            },
+                      onLongPressEnd: hasText || _editing != null ? null : (_) => _recordEnd(),
+                      child: Material(
+                        type: MaterialType.transparency,
+                        child: InkWell(
+                          customBorder: const CircleBorder(),
+                          onTap: hasText
+                              ? _send
+                              : () => _soon('اضغط مطولاً على الميكروفون لتسجيل رسالة صوتية'),
+                          child: Icon(
+                            hasText
+                                ? (_editing != null ? Icons.check_rounded : Icons.send_rounded)
+                                : (_recording ? Icons.mic_rounded : Icons.mic_none_rounded),
+                            color: Colors.white,
+                            size: _recording ? 30 : 24,
+                          ),
                         ),
                       ),
                     ),
@@ -689,6 +825,10 @@ class _Bubble extends StatelessWidget {
                     ],
                   ),
                 ),
+              if (m.media != null && !m.deleted) ...[
+                MediaContent(m: m),
+                if (m.text.isNotEmpty) const SizedBox(height: 6),
+              ],
               if (m.deleted)
                 Row(
                   mainAxisSize: MainAxisSize.min,
@@ -706,7 +846,7 @@ class _Bubble extends StatelessWidget {
                     ),
                   ],
                 )
-              else
+              else if (m.text.isNotEmpty)
                 Text(m.text, style: t.bodyLarge?.copyWith(color: fg)),
               const SizedBox(height: 2),
               Row(
@@ -883,5 +1023,39 @@ class StatusTick extends StatelessWidget {
       MsgStatus.read => const Icon(Icons.done_all_rounded, size: 15, color: Color(0xFFF1C66E)),
       MsgStatus.failed => const Icon(Icons.error_outline_rounded, size: 15, color: Color(0xFFE57373)),
     };
+  }
+}
+
+/// مكان خانة الكتابة وقت التسجيل: نقطة حمرا، الوقت، و«اسحب للإلغاء».
+class _RecordingLabel extends StatelessWidget {
+  const _RecordingLabel({required this.since, required this.cancel});
+
+  final DateTime since;
+  final bool cancel;
+
+  @override
+  Widget build(BuildContext context) {
+    final d = DateTime.now().difference(since);
+    final t = Theme.of(context).textTheme;
+    return SizedBox(
+      height: 48,
+      child: Row(
+        children: [
+          Icon(cancel ? Icons.delete_outline_rounded : Icons.fiber_manual_record_rounded,
+              color: const Color(0xFFD9443B), size: cancel ? 22 : 14),
+          const SizedBox(width: 8),
+          Text(durLabel(d), style: t.titleMedium),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              cancel ? 'اترك للإلغاء' : 'اسحب جانباً للإلغاء',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: t.bodySmall,
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }

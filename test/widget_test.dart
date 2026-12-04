@@ -198,4 +198,35 @@ void main() {
     expect(find.text('تجاهل'), findsOneWidget);
     expect(find.byType(TextField), findsNothing);
   });
+
+  testWidgets('الدفعة ٢: فقاعات الصورة والفيديو والصوت', (tester) async {
+    _phone(tester);
+    const peer = '55555555-5555-4555-8555-555555555555';
+    final now = DateTime.now().millisecondsSinceEpoch;
+    Map<String, Object?> media(String id, int dir, String kind, int state, String cap) => {
+          'id': id, 'peer': peer, 'dir': dir, 'body': cap, 'ts': now, 'status': 2,
+          'mkind': kind, 'mid': '66666666-6666-4666-8666-66666666666$id', 'msize': 300000,
+          'mw': 800, 'mh': 600, 'mdur': 65000, 'mstate': state,
+        };
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('app.rasil/chat'),
+      (call) async => switch (call.method) {
+        'messages' => [
+            media('1', 0, 'video', 0, 'شوف هالفيديو'),
+            media('2', 1, 'voice', 2, ''),
+          ],
+        'contact' => {'peer': peer, 'phone': '+963944000003', 'name': 'هدى', 'unread': 0, 'verified': true, 'state': 1},
+        'markRead' => 0,
+        _ => null,
+      },
+    );
+    addTearDown(() => tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(const MethodChannel('app.rasil/chat'), null));
+    await tester.pumpWidget(const MaterialApp(home: ChatScreen(peer: peer, title: 'هدى')));
+    await tester.pumpAndSettle();
+    expect(find.text('شوف هالفيديو'), findsOneWidget);
+    expect(find.byIcon(Icons.download_rounded), findsOneWidget); // الفيديو بكبسة
+    expect(find.byIcon(Icons.play_arrow_rounded), findsOneWidget); // الصوت جاهز
+    expect(find.text('1:05'), findsNWidgets(1));
+  });
 }

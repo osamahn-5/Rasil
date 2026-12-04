@@ -110,5 +110,12 @@ dependencies {
     implementation("androidx.sqlite:sqlite:2.7.0")
     // الإشعارات (١.٧): Firebase Cloud Messaging بس (بدون Analytics ولا غيره)
     implementation("com.google.firebase:firebase-messaging:25.0.1")
+    // الدفعة ٢: ضغط الفيديو وعرضه (Media3)، ومشاركة ملف الكاميرا (FileProvider)
+    implementation("androidx.media3:media3-transformer:1.11.1")
+    implementation("androidx.media3:media3-effect:1.11.1")
+    implementation("androidx.media3:media3-common:1.11.1")
+    implementation("androidx.media3:media3-exoplayer:1.11.1")
+    implementation("androidx.media3:media3-ui:1.11.1")
+    implementation("androidx.core:core:1.17.0")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 }

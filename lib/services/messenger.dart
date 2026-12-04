@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 
 import 'chat_store.dart';
 import 'connection.dart';
+import 'media_service.dart';
 import 'push.dart';
 
 /// متصل / آخر ظهور شخص (آخر جواب من السيرفر).
@@ -337,6 +338,8 @@ class Messenger with WidgetsBindingObserver {
         pump();
         _sendPushToken();
         _syncPrivacy();
+        // الدفعة ٢: ملفات انقطع رفعها
+        MediaService.instance.resumeUploads();
       case 'peers_ok':
         if (_peersSentGen == _peersGen) ChatStore.peersSynced().catchError((_) {});
       case 'typing':
@@ -393,6 +396,9 @@ class Messenger with WidgetsBindingObserver {
       case 'text':
         // وصلت منه رسالة: أكيد ما عاد عم يكتب، وأكيد متصل
         if (typing.value.containsKey(from)) _setTyping(from, false);
+        // الدفعة ٢: الصور والصوتيات بتنزل لحالها (الفيديو بكبسة)
+        final mk = r?['media'];
+        if (mk == 'image' || mk == 'voice') MediaService.instance.download(id);
         {
           final old = presence.value[from];
           if (old != null && !old.hidden) _setPresence(from, const Presence(online: true));

@@ -1,0 +1,334 @@
+package app.rasil
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
+import android.media.MediaRecorder
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Base64
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.effect.Presentation
+import androidx.media3.transformer.AudioEncoderSettings
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.Effects
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
+
+/**
+ * تجهيز الوسائط قبل التشفير (الدفعة ٢): الضغط، الصورة المصغّرة، والمدة.
+ *
+ * - الصورة: أطول ضلع ١٦٠٠ بكسل، JPEG جودة ٧٨ (حوالي ٢٠٠ كيلو). إعادة الترميز بتشيل
+ *   كل البيانات المخفية بالصورة (متل مكان التصوير GPS) — حماية للخصوصية.
+ * - الفيديو: أقصر ضلع ٥٤٠ بكسل، H.264 بـ ٩٠٠ كيلوبت + صوت AAC ٦٤ كيلوبت
+ *   (حوالي ٧ ميغا للدقيقة، مناسب للنت البطيء). ٣ دقايق بالكتير.
+ * - الصوت: AAC أحادي ٣٢ كيلوبت (حوالي ٢٤٠ كيلو للدقيقة، صوت واضح). ١٥ دقيقة بالكتير.
+ * - صورة مصغّرة صغيرة كتير (حوالي ٢-٤ كيلو) بتروح جوّا الرسالة المشفّرة،
+ *   فالطرف التاني بيشوف شكل الصورة/الفيديو فوراً قبل التنزيل.
+ */
+@androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
+object Media {
+
+    const val MAX_IMAGE_SIDE = 1600
+    const val MAX_VIDEO_MS = 3 * 60 * 1000L
+    const val MAX_VOICE_MS = 15 * 60 * 1000L
+    const val MAX_FILE = 24L * 1024 * 1024
+
+    fun prepDir(ctx: Context) = File(ctx.cacheDir, "prep").apply { mkdirs() }
+    fun playDir(ctx: Context) = File(ctx.cacheDir, "play").apply { mkdirs() }
+    fun storeDir(ctx: Context) = File(ctx.filesDir, "media").apply { mkdirs() }
+
+    /** ملفات مؤقتة قديمة (أكتر من ساعة): منمسحها. */
+    fun cleanTemp(ctx: Context) {
+        val old = System.currentTimeMillis() - 60 * 60 * 1000
+        for (d in listOf(prepDir(ctx), playDir(ctx))) {
+            d.listFiles()?.forEach { if (it.lastModified() < old) it.delete() }
+        }
+    }
+
+    private fun thumbOf(src: Bitmap): String {
+        val side = 64
+        val scale = side.toFloat() / maxOf(src.width, src.height)
+        val w = maxOf(1, (src.width * scale).toInt())
+        val h = maxOf(1, (src.height * scale).toInt())
+        val small = Bitmap.createScaledBitmap(src, w, h, true)
+        val out = ByteArrayOutputStream()
+        small.compress(Bitmap.CompressFormat.JPEG, 45, out)
+        if (small !== src) small.recycle()
+        return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    }
+
+    private fun orientation(ctx: Context, uri: Uri): Int {
+        if (Build.VERSION.SDK_INT < 24) return 0
+        return try {
+            ctx.contentResolver.openInputStream(uri)?.use { s ->
+                when (ExifInterface(s).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> 90
+                    ExifInterface.ORIENTATION_ROTATE_180 -> 180
+                    ExifInterface.ORIENTATION_ROTATE_270 -> 270
+                    else -> 0
+                }
+            } ?: 0
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    /** صورة من المعرض أو الكاميرا ← JPEG مضغوط بملف مؤقت. */
+    fun prepareImage(ctx: Context, uri: Uri): Map<String, Any?> {
+        val cr = ctx.contentResolver
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        require(bounds.outWidth > 0 && bounds.outHeight > 0) { "bad_image" }
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_IMAGE_SIDE) sample *= 2
+        var bmp = cr.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+        } ?: throw IllegalArgumentException("bad_image")
+        val longSide = maxOf(bmp.width, bmp.height)
+        val rot = orientation(ctx, uri)
+        if (longSide > MAX_IMAGE_SIDE || rot != 0) {
+            val m = Matrix()
+            if (longSide > MAX_IMAGE_SIDE) {
+                val s = MAX_IMAGE_SIDE.toFloat() / longSide
+                m.postScale(s, s)
+            }
+            if (rot != 0) m.postRotate(rot.toFloat())
+            val t = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+            if (t !== bmp) bmp.recycle()
+            bmp = t
+        }
+        val out = File(prepDir(ctx), UUID.randomUUID().toString() + ".jpg")
+        FileOutputStream(out).use { bmp.compress(Bitmap.CompressFormat.JPEG, 78, it) }
+        val thumb = thumbOf(bmp)
+        val w = bmp.width
+        val h = bmp.height
+        bmp.recycle()
+        return mapOf(
+            "kind" to "image", "path" to out.absolutePath, "mime" to "image/jpeg",
+            "w" to w, "h" to h, "dur" to 0, "thumb" to thumb, "size" to out.length(),
+        )
+    }
+
+    /** مدة الفيديو وصورته المصغّرة. */
+    private fun videoInfo(ctx: Context, uri: Uri): Pair<Long, String?>? {
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(ctx, uri)
+            val d = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val t = mmr.getFrameAtTime(0)?.let { f -> thumbOf(f).also { f.recycle() } }
+            d to t
+        } catch (e: Exception) {
+            null
+        } finally {
+            try {
+                mmr.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /** فيديو ← H.264 مضغوط (على الخيط الرئيسي، بالخلفية). done(نتيجة، أو خطأ). */
+    fun prepareVideo(ctx: Context, uri: Uri, done: (Map<String, Any?>?, String?) -> Unit) {
+        val info = videoInfo(ctx, uri) ?: return done(null, "bad_video")
+        val dur = info.first
+        val thumb = info.second
+        if (dur <= 0) return done(null, "bad_video")
+        if (dur > MAX_VIDEO_MS + 1000) return done(null, "too_long")
+        val out = File(prepDir(ctx), UUID.randomUUID().toString() + ".mp4")
+        Handler(Looper.getMainLooper()).post {
+            try {
+                val encoders = DefaultEncoderFactory.Builder(ctx.applicationContext)
+                    .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(900_000).build())
+                    .setRequestedAudioEncoderSettings(AudioEncoderSettings.Builder().setBitrate(64_000).build())
+                    .build()
+                val transformer = Transformer.Builder(ctx.applicationContext)
+                    .setVideoMimeType(MimeTypes.VIDEO_H264)
+                    .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                    .setEncoderFactory(encoders)
+                    .addListener(object : Transformer.Listener {
+                        override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                            if (out.length() <= 0) return done(null, "video_failed")
+                            if (out.length() > MAX_FILE) {
+                                out.delete()
+                                return done(null, "too_big")
+                            }
+                            done(
+                                mapOf(
+                                    "kind" to "video", "path" to out.absolutePath, "mime" to "video/mp4",
+                                    "w" to exportResult.width, "h" to exportResult.height, "dur" to dur,
+                                    "thumb" to thumb, "size" to out.length(),
+                                ),
+                                null,
+                            )
+                        }
+
+                        override fun onError(
+                            composition: Composition,
+                            exportResult: ExportResult,
+                            exportException: ExportException,
+                        ) {
+                            out.delete()
+                            done(null, "video_failed")
+                        }
+                    })
+                    .build()
+                val item = EditedMediaItem.Builder(MediaItem.fromUri(uri))
+                    .setEffects(Effects(listOf(), listOf(Presentation.createForShortSide(540))))
+                    .build()
+                transformer.start(item, out.absolutePath)
+            } catch (e: Exception) {
+                out.delete()
+                done(null, "video_failed")
+            }
+        }
+    }
+
+    // ───────────── تسجيل الصوت ─────────────
+
+    private var recorder: MediaRecorder? = null
+    private var recFile: File? = null
+    private var recStart = 0L
+
+    fun recordStart(ctx: Context) {
+        recordStop(cancel = true)
+        val f = File(prepDir(ctx), UUID.randomUUID().toString() + ".m4a")
+        @Suppress("DEPRECATION")
+        val r = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(ctx) else MediaRecorder()
+        try {
+            r.setAudioSource(MediaRecorder.AudioSource.MIC)
+            r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            r.setAudioChannels(1)
+            r.setAudioSamplingRate(32_000)
+            r.setAudioEncodingBitRate(32_000)
+            r.setMaxDuration(MAX_VOICE_MS.toInt())
+            r.setOutputFile(f.absolutePath)
+            r.prepare()
+            r.start()
+        } catch (e: Exception) {
+            r.release()
+            f.delete()
+            throw IllegalStateException("record_failed")
+        }
+        recorder = r
+        recFile = f
+        recStart = SystemClock.elapsedRealtime()
+    }
+
+    /** مستوى الصوت هلأ (0..1) لرسم الموجة. */
+    fun recordLevel(): Double = try {
+        (recorder?.maxAmplitude ?: 0) / 32767.0
+    } catch (_: Exception) {
+        0.0
+    }
+
+    fun recordStop(cancel: Boolean): Map<String, Any?>? {
+        val r = recorder ?: return null
+        val f = recFile
+        val dur = SystemClock.elapsedRealtime() - recStart
+        recorder = null
+        recFile = null
+        var ok = true
+        try {
+            r.stop()
+        } catch (_: Exception) {
+            ok = false // أقصر من اللازم أو ما في صوت
+        }
+        r.release()
+        if (f == null) return null
+        if (cancel || !ok || dur < 800 || f.length() == 0L) {
+            f.delete()
+            return null
+        }
+        return mapOf(
+            "kind" to "voice", "path" to f.absolutePath, "mime" to "audio/mp4",
+            "w" to 0, "h" to 0, "dur" to minOf(dur, MAX_VOICE_MS), "thumb" to null, "size" to f.length(),
+        )
+    }
+
+    // ───────────── تشغيل الصوت ─────────────
+
+    private var player: MediaPlayer? = null
+    private var playingId: String? = null
+    private var playFile: File? = null
+
+    fun play(ctx: Context, id: String, file: File, from: Int): Boolean {
+        stop()
+        val p = MediaPlayer()
+        return try {
+            p.setDataSource(file.absolutePath)
+            p.prepare()
+            if (from > 0 && from < p.duration) p.seekTo(from)
+            p.setOnCompletionListener { stop() }
+            p.start()
+            player = p
+            playingId = id
+            playFile = file
+            true
+        } catch (e: Exception) {
+            p.release()
+            file.delete()
+            false
+        }
+    }
+
+    fun pause() {
+        try {
+            player?.pause()
+        } catch (_: Exception) {
+        }
+    }
+
+    fun resume() {
+        try {
+            player?.start()
+        } catch (_: Exception) {
+        }
+    }
+
+    fun seek(ms: Int) {
+        try {
+            player?.seekTo(ms)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun stop() {
+        val p = player
+        player = null
+        playingId = null
+        try {
+            p?.stop()
+        } catch (_: Exception) {
+        }
+        p?.release()
+        playFile?.delete() // النسخة المفكوكة المؤقتة ما بتضل
+        playFile = null
+    }
+
+    fun playState(): Map<String, Any?> {
+        val p = player ?: return mapOf("id" to null)
+        return try {
+            mapOf("id" to playingId, "pos" to p.currentPosition, "dur" to p.duration, "playing" to p.isPlaying)
+        } catch (_: Exception) {
+            mapOf("id" to null)
+        }
+    }
+}

@@ -1,0 +1,336 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
+import '../data/session.dart';
+import 'chat_store.dart';
+import 'messenger.dart';
+import 'server_check.dart' show kServerUrl;
+
+/// ملف جاهز للإرسال (مضغوط، لسا مش مشفّر، بمجلد مؤقت).
+class PreparedMedia {
+  const PreparedMedia(this.raw);
+
+  final Map<Object?, Object?> raw;
+
+  MediaKind get kind => switch (raw['kind']) {
+        'video' => MediaKind.video,
+        'voice' => MediaKind.voice,
+        _ => MediaKind.image,
+      };
+
+  String get path => raw['path'] as String;
+  int get size => (raw['size'] as num?)?.toInt() ?? 0;
+  Duration get duration => Duration(milliseconds: (raw['dur'] as num?)?.toInt() ?? 0);
+}
+
+/// حالة مشغّل الرسائل الصوتية.
+class VoiceState {
+  const VoiceState({this.id, this.position = Duration.zero, this.duration = Duration.zero, this.playing = false});
+
+  final String? id;
+  final Duration position;
+  final Duration duration;
+  final bool playing;
+}
+
+/// الوسائط (الدفعة ٢): بين الشاشة والخزنة (Kotlin) ومخزن الملفات (R2).
+///
+/// - الإرسال: Kotlin بيضغط وبيشفّر (مفتاح جديد لكل ملف) ← منرفع الملف المشفّر ←
+///   بعدها بس الرسالة (فيها المفتاح) بتدخل الدور وبتنبعت مشفّرة من طرف لطرف.
+/// - الاستلام: الصور والصوتيات بتنزل لحالها (صغيرة)، والفيديو بكبسة (لتوفير النت).
+///   بعد التنزيل Kotlin بيتأكد من التوقيع، ومنمسح الملف من السيرفر فوراً.
+/// - الكلفة: طلب رفع + طلب تنزيل + طلب مسح لكل ملف. التنزيل من R2 مجاني.
+class MediaService {
+  MediaService._();
+
+  static final MediaService instance = MediaService._();
+
+  static const _ch = MethodChannel('app.rasil/media');
+
+  /// تقدّم الرفع/التنزيل لكل رسالة (0..1).
+  final ValueNotifier<Map<String, double>> progress = ValueNotifier(const {});
+
+  /// مشغّل الصوت.
+  final ValueNotifier<VoiceState> voice = ValueNotifier(const VoiceState());
+
+  final Set<String> _busy = {};
+  final Set<String> _triedAuto = {};
+  final Map<String, Uint8List> _images = {};
+  Timer? _voiceTimer;
+
+  Future<T?> _call<T>(String method, [Map<String, Object?>? args]) async {
+    try {
+      return await _ch.invokeMethod<T>(method, args);
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  void _setProgress(String id, double? v) {
+    final m = Map<String, double>.of(progress.value);
+    if (v == null) {
+      m.remove(id);
+    } else {
+      m[id] = v;
+    }
+    progress.value = m;
+  }
+
+  // ───────────── اختيار وتسجيل ─────────────
+
+  /// صورة/فيديو من المعرض أو الكاميرا. null = ألغى.
+  Future<PreparedMedia?> pick({required MediaKind kind, bool camera = false}) async {
+    try {
+      final m = await _call<Map<Object?, Object?>>(
+          'pick', {'kind': kind == MediaKind.video ? 'video' : 'image', 'camera': camera});
+      return m == null ? null : PreparedMedia(m);
+    } on PlatformException catch (e) {
+      throw ChatError(e.message ?? 'failed', switch (e.message) {
+        'too_long' => 'الفيديو أطول من ٣ دقائق.',
+        'too_big' => 'الملف كبير جداً بعد الضغط.',
+        'no_app' => 'لا يوجد تطبيق كاميرا أو معرض.',
+        'bad_image' => 'تعذّر فتح الصورة.',
+        _ => 'تعذّر تجهيز الملف.',
+      });
+    }
+  }
+
+  /// بيرجّع ok / permission / failed.
+  Future<String> recordStart() async => await _call<String>('recordStart') ?? 'failed';
+
+  Future<double> recordLevel() async => await _call<double>('recordLevel') ?? 0;
+
+  Future<PreparedMedia?> recordStop({bool cancel = false}) async {
+    final m = await _call<Map<Object?, Object?>>('recordStop', {'cancel': cancel});
+    return m == null ? null : PreparedMedia(m);
+  }
+
+  // ───────────── الإرسال ─────────────
+
+  Future<void> send(String peer, PreparedMedia p, {String caption = '', String? replyTo}) async {
+    final r = await _call<Map<Object?, Object?>>('addMedia', {
+      'peer': peer,
+      'p': p.raw,
+      'caption': caption,
+      'replyTo': replyTo,
+    });
+    Messenger.instance.peersChanged();
+    Messenger.instance.refresh();
+    if (r != null) unawaited(upload(r['id'] as String));
+  }
+
+  /// الرسائل يلي انقطع رفعها: منكمّلها (مع كل اتصال).
+  Future<void> resumeUploads() async {
+    try {
+      final ids = await _call<List<Object?>>('pendingUploads') ?? const [];
+      for (final id in ids) {
+        if (id is String) await upload(id);
+      }
+    } catch (_) {}
+  }
+
+  Future<HttpClient> _client() async => HttpClient()..connectionTimeout = const Duration(seconds: 20);
+
+  Future<String?> _auth() async {
+    final c = await AppSession.credentials();
+    if (c == null) return null;
+    return 'Basic ${base64Encode(utf8.encode('${c.accountId}:${c.secret}'))}';
+  }
+
+  Future<void> upload(String id) async {
+    if (_busy.contains(id)) return;
+    final info = await _call<Map<Object?, Object?>>('uploadInfo', {'id': id});
+    final auth = info == null ? null : await _auth();
+    if (info == null || auth == null || !_busy.add(id)) return;
+    _setProgress(id, 0);
+    final client = await _client();
+    var ok = false;
+    try {
+      final file = File(info['path'] as String);
+      final size = await file.length();
+      final req = await client.putUrl(
+          Uri.parse('$kServerUrl/v1/media/${info['mid']}?to=${Uri.encodeQueryComponent(info['peer'] as String)}'));
+      req.headers.set('authorization', auth);
+      req.headers.contentType = ContentType.binary;
+      req.contentLength = size;
+      var sent = 0;
+      var last = 0.0;
+      await req.addStream(file.openRead().map((chunk) {
+        sent += chunk.length;
+        final p = sent / size;
+        if (p - last > 0.03) {
+          last = p;
+          _setProgress(id, p);
+        }
+        return chunk;
+      }));
+      final res = await req.close().timeout(const Duration(minutes: 2));
+      await res.drain<void>();
+      ok = res.statusCode == 200;
+      if (ok) {
+        await _call<bool>('mediaUploaded', {'id': id});
+        Messenger.instance.pump();
+      }
+    } catch (_) {
+      ok = false;
+    } finally {
+      client.close(force: true);
+      if (!ok) await _call<bool>('mediaUploadFailed', {'id': id});
+      _busy.remove(id);
+      _setProgress(id, null);
+      Messenger.instance.refresh();
+    }
+  }
+
+  // ───────────── الاستلام ─────────────
+
+  /// صور وصوتيات: بتنزل لحالها (مرة وحدة بكل تشغيل). الفيديو لا.
+  void autoDownload(ChatMsg m) {
+    final md = m.media;
+    if (md == null || m.mine || md.state != MediaState.remote || md.kind == MediaKind.video) return;
+    if (!_triedAuto.add(m.id)) return;
+    unawaited(download(m.id));
+  }
+
+  Future<void> download(String id) async {
+    if (_busy.contains(id)) return;
+    final info = await _call<Map<Object?, Object?>>('downloadInfo', {'id': id});
+    final auth = info == null ? null : await _auth();
+    final dir = auth == null ? null : await _call<String>('tempDir');
+    if (info == null || auth == null || dir == null || !_busy.add(id)) return;
+    _setProgress(id, 0);
+    final client = await _client();
+    File? temp;
+    try {
+      final mid = info['mid'] as String;
+      final total = (info['size'] as num?)?.toInt() ?? 0;
+      final req = await client.getUrl(Uri.parse('$kServerUrl/v1/media/$mid'));
+      req.headers.set('authorization', auth);
+      final res = await req.close().timeout(const Duration(seconds: 30));
+      if (res.statusCode == 404) {
+        await res.drain<void>();
+        await _call<bool>('mediaGone', {'id': id});
+        return;
+      }
+      if (res.statusCode != 200) {
+        await res.drain<void>();
+        return;
+      }
+      temp = File('$dir/$id.part');
+      final sink = temp.openWrite();
+      var got = 0;
+      var last = 0.0;
+      await for (final chunk in res.timeout(const Duration(seconds: 60))) {
+        sink.add(chunk);
+        got += chunk.length;
+        if (total > 0) {
+          final p = got / total;
+          if (p - last > 0.03) {
+            last = p;
+            _setProgress(id, p);
+          }
+        }
+      }
+      await sink.close();
+      final ok = await _call<bool>('mediaDownloaded', {'id': id, 'path': temp.path}) ?? false;
+      if (ok) {
+        // نزل وانحفظ عندي: منمسحه من السيرفر فوراً (ما بيضل عند حدا)
+        unawaited(_delete(mid));
+      }
+    } catch (_) {
+      // منرجع منحاول لما يفتح المحادثة مرة تانية
+      _triedAuto.remove(id);
+    } finally {
+      client.close(force: true);
+      try {
+        if (temp != null && await temp.exists()) await temp.delete();
+      } catch (_) {}
+      _busy.remove(id);
+      _setProgress(id, null);
+      Messenger.instance.refresh();
+    }
+  }
+
+  Future<void> _delete(String mid) async {
+    final client = await _client();
+    try {
+      final auth = await _auth();
+      if (auth == null) return;
+      final req = await client.deleteUrl(Uri.parse('$kServerUrl/v1/media/$mid'));
+      req.headers.set('authorization', auth);
+      final res = await req.close().timeout(const Duration(seconds: 20));
+      await res.drain<void>();
+    } catch (_) {
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// حذفت رسالتي عند الجميع: منشيل ملفها من السيرفر كمان.
+  Future<void> deleteRemote(String mid) => _delete(mid);
+
+  // ───────────── العرض ─────────────
+
+  /// الصورة مفكوكة بالذاكرة (ما بتنكتب مفكوكة على الموبايل).
+  Future<Uint8List?> imageBytes(String id) async {
+    final hit = _images[id];
+    if (hit != null) return hit;
+    final b = await _call<Uint8List>('bytes', {'id': id});
+    if (b != null) {
+      if (_images.length > 40) _images.remove(_images.keys.first);
+      _images[id] = b;
+    }
+    return b;
+  }
+
+  Future<bool> openVideo(String id) async => await _call<bool>('openVideo', {'id': id}) ?? false;
+
+  Future<void> toggleVoice(String id) async {
+    final v = voice.value;
+    if (v.id == id) {
+      if (v.playing) {
+        await _call<bool>('pause');
+      } else {
+        await _call<bool>('resume');
+      }
+      await _pollVoice();
+      return;
+    }
+    final ok = await _call<bool>('playVoice', {'id': id}) ?? false;
+    if (!ok) return;
+    _voiceTimer?.cancel();
+    _voiceTimer = Timer.periodic(const Duration(milliseconds: 250), (_) => _pollVoice());
+    await _pollVoice();
+  }
+
+  Future<void> seekVoice(Duration to) async {
+    await _call<bool>('seek', {'ms': to.inMilliseconds});
+    await _pollVoice();
+  }
+
+  Future<void> stopVoice() async {
+    await _call<bool>('stop');
+    _voiceTimer?.cancel();
+    voice.value = const VoiceState();
+  }
+
+  Future<void> _pollVoice() async {
+    final m = await _call<Map<Object?, Object?>>('playState');
+    final id = m?['id'] as String?;
+    if (id == null) {
+      _voiceTimer?.cancel();
+      voice.value = const VoiceState();
+      return;
+    }
+    voice.value = VoiceState(
+      id: id,
+      position: Duration(milliseconds: (m!['pos'] as num?)?.toInt() ?? 0),
+      duration: Duration(milliseconds: (m['dur'] as num?)?.toInt() ?? 0),
+      playing: m['playing'] == true,
+    );
+  }
+}

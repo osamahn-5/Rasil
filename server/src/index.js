@@ -12,12 +12,13 @@
 export { Mailbox } from './mailbox.js';
 import { accountCreate } from './account.js';
 import { inboxPull } from './inbox.js';
+import { media } from './media.js';
 import { pushReady } from './push.js';
 import { keysBundle } from './keys.js';
 import { openSocket } from './socket.js';
 import { cleanup, registerStart, registerVerify, setupWebhook, telegramWebhook } from './register.js';
 
-const VERSION = '0.7.0';
+const VERSION = '0.8.0';
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -70,10 +71,23 @@ export default {
           mailbox,
           bot: !!env.TELEGRAM_BOT_TOKEN,
           push: pushReady(env),
+          media: !!env.MEDIA,
           time: new Date().toISOString(),
         },
         db && mailbox ? 200 : 503,
       );
+    }
+
+    // الدفعة ٢: الملفات المشفّرة (صور، فيديو، صوتيات) بمخزن R2
+    if (url.pathname.startsWith('/v1/media/')) {
+      try {
+        return await media(request, env, url.pathname.slice('/v1/media/'.length));
+      } catch {
+        return new Response(JSON.stringify({ ok: false, error: 'server_error' }), {
+          status: 500,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
     }
 
     if (request.method === 'GET' && url.pathname === '/v1/ws') {

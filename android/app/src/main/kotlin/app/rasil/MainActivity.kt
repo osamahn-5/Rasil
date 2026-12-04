@@ -1,9 +1,16 @@
 package app.rasil
 
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
 import android.provider.Settings
+import androidx.core.content.FileProvider
+import java.io.File
+import java.util.UUID
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -13,6 +20,90 @@ class MainActivity : FlutterActivity() {
 
     // التشفير بيشتغل بخيط لحالو، لحتى الواجهة ما تعلّق
     private val worker = Executors.newSingleThreadExecutor()
+
+    // الدفعة ٢: اختيار صورة/فيديو أو تصوير (ناطرين جواب تطبيق تاني)
+    private var pickResult: MethodChannel.Result? = null
+    private var pickKind: String = "image"
+    private var cameraFile: File? = null
+
+    private fun finishPick(value: Any?, error: String? = null) {
+        val r = pickResult ?: return
+        pickResult = null
+        runOnUiThread { if (error != null) r.error("media", error, null) else r.success(value) }
+    }
+
+    private fun startPick(kind: String, camera: Boolean, result: MethodChannel.Result) {
+        if (pickResult != null) {
+            result.error("media", "busy", null)
+            return
+        }
+        pickResult = result
+        pickKind = kind
+        Media.cleanTemp(applicationContext)
+        try {
+            val intent = if (camera) {
+                val f = File(Media.prepDir(this), "cam_" + UUID.randomUUID() + if (kind == "video") ".mp4" else ".jpg")
+                cameraFile = f
+                val uri = FileProvider.getUriForFile(this, "app.rasil.files", f)
+                Intent(if (kind == "video") MediaStore.ACTION_VIDEO_CAPTURE else MediaStore.ACTION_IMAGE_CAPTURE)
+                    .putExtra(MediaStore.EXTRA_OUTPUT, uri)
+                    .apply {
+                        if (kind == "video") putExtra(MediaStore.EXTRA_DURATION_LIMIT, (Media.MAX_VIDEO_MS / 1000).toInt())
+                    }
+                    .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } else if (Build.VERSION.SDK_INT >= 33) {
+                // منتقي الصور الجديد: ما بيحتاج أي إذن، والتطبيق بيشوف بس يلي اخترته
+                Intent(MediaStore.ACTION_PICK_IMAGES).setType(if (kind == "video") "video/*" else "image/*")
+            } else {
+                Intent(Intent.ACTION_GET_CONTENT)
+                    .setType(if (kind == "video") "video/*" else "image/*")
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+            }
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, if (camera) 81 else 80)
+        } catch (e: ActivityNotFoundException) {
+            finishPick(null, "no_app")
+        } catch (e: Exception) {
+            finishPick(null, "failed")
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != 80 && requestCode != 81) return
+        val uri: Uri? = if (requestCode == 81) {
+            cameraFile?.takeIf { resultCode == RESULT_OK && it.exists() && it.length() > 0 }?.let { Uri.fromFile(it) }
+        } else {
+            if (resultCode == RESULT_OK) data?.data else null
+        }
+        if (uri == null) {
+            cameraFile?.delete()
+            cameraFile = null
+            finishPick(null) // ألغى
+            return
+        }
+        val ctx = applicationContext
+        val cam = cameraFile
+        cameraFile = null
+        if (pickKind == "video") {
+            Media.prepareVideo(ctx, uri) { out, err ->
+                cam?.delete()
+                if (out != null) finishPick(out) else finishPick(null, err ?: "video_failed")
+            }
+        } else {
+            worker.execute {
+                try {
+                    finishPick(Media.prepareImage(ctx, uri))
+                } catch (e: Exception) {
+                    finishPick(null, "bad_image")
+                } finally {
+                    cam?.delete()
+                }
+            }
+        }
+    }
 
     // الإشعارات (١.٧): المحادثة يلي لازم تنفتح لما المستخدم يضغط على إشعار
     private var pendingPeer: String? = null
@@ -222,6 +313,89 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+
+        // الدفعة ٢: الوسائط (اختيار، تسجيل، تشفير، رفع/تنزيل، عرض)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.rasil/media")
+            .setMethodCallHandler { call, result ->
+                val ctx = applicationContext
+                val id = call.argument<String>("id") ?: ""
+                when (call.method) {
+                    "pick" -> startPick(
+                        call.argument<String>("kind") ?: "image",
+                        call.argument<Boolean>("camera") ?: false,
+                        result,
+                    )
+                    "recordStart" -> {
+                        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 72)
+                            result.success("permission")
+                        } else {
+                            try {
+                                Media.recordStart(ctx)
+                                result.success("ok")
+                            } catch (e: Exception) {
+                                result.success("failed")
+                            }
+                        }
+                    }
+                    "recordLevel" -> result.success(Media.recordLevel())
+                    "recordStop" -> result.success(Media.recordStop(call.argument<Boolean>("cancel") ?: false))
+                    "pause" -> { Media.pause(); result.success(true) }
+                    "resume" -> { Media.resume(); result.success(true) }
+                    "seek" -> { Media.seek(call.argument<Int>("ms") ?: 0); result.success(true) }
+                    "stop" -> { Media.stop(); result.success(true) }
+                    "playState" -> result.success(Media.playState())
+                    "tempDir" -> result.success(File(cacheDir, "dl").apply { mkdirs() }.absolutePath)
+                    else -> worker.execute {
+                        try {
+                            val out: Any? = when (call.method) {
+                                "addMedia" -> Chat.addMedia(
+                                    ctx,
+                                    call.argument<String>("peer") ?: "",
+                                    call.argument<Map<String, Any?>>("p") ?: emptyMap(),
+                                    call.argument<String>("caption") ?: "",
+                                    call.argument<String>("replyTo"),
+                                )
+                                "uploadInfo" -> Chat.uploadInfo(ctx, id)
+                                "pendingUploads" -> Chat.pendingUploads(ctx)
+                                "mediaUploaded" -> Chat.mediaUploaded(ctx, id)
+                                "mediaUploadFailed" -> {
+                                    Chat.mediaUploadFailed(ctx, id)
+                                    true
+                                }
+                                "downloadInfo" -> Chat.downloadInfo(ctx, id)
+                                "mediaDownloaded" -> Chat.mediaDownloaded(ctx, id, call.argument<String>("path") ?: "")
+                                "mediaGone" -> {
+                                    Chat.mediaGone(ctx, id)
+                                    true
+                                }
+                                "bytes" -> Chat.mediaBytes(ctx, id)
+                                "playVoice" -> {
+                                    val f = Chat.mediaPlainFile(ctx, id, "m4a")
+                                    f != null && Media.play(ctx, id, f, call.argument<Int>("from") ?: 0)
+                                }
+                                "openVideo" -> {
+                                    val f = Chat.mediaPlainFile(ctx, id, "mp4")
+                                    if (f != null) {
+                                        runOnUiThread {
+                                            startActivity(Intent(this, VideoActivity::class.java).putExtra("path", f.absolutePath))
+                                        }
+                                    }
+                                    f != null
+                                }
+                                else -> {
+                                    runOnUiThread { result.notImplemented() }
+                                    return@execute
+                                }
+                            }
+                            runOnUiThread { result.success(out) }
+                        } catch (e: Throwable) {
+                            val code = e.message?.takeIf { it.length < 40 } ?: ""
+                            runOnUiThread { result.error("media", e.javaClass.simpleName, code) }
+                        }
+                    }
+                }
+            }
 
         // أدوات الجهاز: معرّف الجهاز (لحدود التسجيل)، فتح رابط، ومجلد ملفات التطبيق
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.rasil/device")

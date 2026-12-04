@@ -17,6 +17,8 @@ import org.signal.libsignal.protocol.message.CiphertextMessage
 import org.signal.libsignal.protocol.message.PreKeySignalMessage
 import org.signal.libsignal.protocol.message.SignalMessage
 import org.signal.libsignal.protocol.state.PreKeyBundle
+import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.UUID
 
 /**
@@ -62,6 +64,16 @@ object Chat {
     private const val EDIT_WINDOW_MS = 24L * 60 * 60 * 1000
     private const val EDIT_GRACE_MS = 10L * 60 * 1000
 
+    // الدفعة ٢: الوسائط
+    private val MEDIA_KINDS = setOf("image", "video", "voice")
+    private const val MAX_THUMB = 12_000
+    private const val MAX_MEDIA = 25L * 1024 * 1024
+    private val v4Re = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+    const val M_REMOTE = 0 // عند السيرفر، لسا ما نزل
+    const val M_SENDING = 1 // عم ينرفع (أو انقطع بالنص)
+    const val M_READY = 2 // عندي ومشفّر
+    const val M_FAILED = -1 // ما نرفع / ما عاد موجود عالسيرفر
+
     fun createTables(d: SQLiteDatabase) {
         VaultStore.createTables(d)
         d.execSQL(
@@ -89,6 +101,9 @@ object Chat {
         addColumn(d, "messages", "edited", "INTEGER NOT NULL DEFAULT 0")
         addColumn(d, "messages", "deleted", "INTEGER NOT NULL DEFAULT 0")
         addColumn(d, "contacts", "state", "INTEGER NOT NULL DEFAULT 1")
+        // الدفعة ٢: الوسائط (JSON فيه المفتاح، وما بيطلع لفلاتر) وحالة الملف
+        addColumn(d, "messages", "media", "TEXT")
+        addColumn(d, "messages", "mstate", "INTEGER NOT NULL DEFAULT 0")
         repairOrder(d)
     }
 
@@ -158,7 +173,10 @@ object Chat {
 
     // ───────────── أدوات ─────────────
 
-    private fun db(ctx: Context) = Vault.database(ctx)
+    private fun db(ctx: Context): SQLiteDatabase {
+        appDir = ctx.filesDir
+        return Vault.database(ctx)
+    }
 
     private fun me(d: SQLiteDatabase): String = metaText(d, "account_id") ?: throw IllegalStateException("not_registered")
 
@@ -452,6 +470,7 @@ object Chat {
         require(body.isNotEmpty()) { "empty" }
         return tx(d) {
             if (!myEditable(d, peer, id)) return@tx false
+            if (mediaOf(d, id) != null) return@tx false // الوسائط ما بتنعدّل
             d.execSQL("UPDATE messages SET body = ?, edited = 1 WHERE id = ?", arrayOf<Any>(body, id))
             if (unsentRow(d, id)) {
                 // لسا ما انبعتت: منبعتها معدّلة من الأساس
@@ -480,8 +499,15 @@ object Chat {
         val d = db(ctx)
         return tx(d) {
             if (!myEditable(d, peer, id)) return@tx false
-            d.execSQL("UPDATE messages SET body = '', edited = 0, deleted = 1 WHERE id = ?", arrayOf<Any>(id))
-            if (unsentRow(d, id)) {
+            val md = mediaOf(d, id)
+            // وسائط لسا ما انرفعت/ما انبعتت رسالتها: الطرف التاني ما عنده شي ليحذفه
+            val neverSent = md != null && d.rawQuery("SELECT mstate FROM messages WHERE id = ?", arrayOf(id))
+                .use { c -> c.moveToFirst() && c.getInt(0) != M_READY }
+            md?.let { dropMediaFile(it) }
+            d.execSQL("UPDATE messages SET body = '', edited = 0, deleted = 1, media = NULL WHERE id = ?", arrayOf<Any>(id))
+            if (neverSent) {
+                d.execSQL("UPDATE messages SET status = $SENT WHERE id = ?", arrayOf<Any>(id))
+            } else if (unsentRow(d, id)) {
                 // ما طلعت أبداً: منشيلها من الدور وخلص (ما في شي نبعته)
                 d.delete("outbox", "id = ?", arrayOf(id))
                 d.execSQL("UPDATE messages SET status = $SENT WHERE id = ?", arrayOf<Any>(id))
@@ -499,6 +525,7 @@ object Chat {
         return tx(d) {
             // إذا رسالتي لسا ما طلعت: منلغي إرسالها كمان
             if (unsentRow(d, id)) d.delete("outbox", "id = ? AND peer = ?", arrayOf(id, peer))
+            mediaOf(d, id)?.let { dropMediaFile(it) }
             val n = d.delete("messages", "id = ? AND peer = ?", arrayOf(id, peer))
             recountUnread(d, peer)
             n > 0
@@ -541,6 +568,9 @@ object Chat {
         val d = db(ctx)
         return tx(d) {
             if (stateOf(d, peer) != STATE_REQUEST) return@tx false
+            d.rawQuery("SELECT media FROM messages WHERE peer = ? AND media IS NOT NULL", arrayOf(peer)).use { c ->
+                while (c.moveToNext()) dropMediaFile(c.getString(0))
+            }
             d.delete("messages", "peer = ?", arrayOf(peer))
             d.delete("outbox", "peer = ?", arrayOf(peer))
             d.delete("failed_in", "peer = ?", arrayOf(peer))
@@ -706,9 +736,14 @@ object Chat {
         // محظور: الجلسة اتقدّمت (فكّينا)، بس ما منحفظ شي وما منرد بشي
         if (stateOf(d, from) == STATE_BLOCKED) return mapOf("kind" to "blocked", "peer" to from)
         when (m.optString("k")) {
-            "t" -> {
+            "t", "m" -> {
                 val text = m.optString("x").take(MAX_TEXT)
-                if (text.isEmpty()) return mapOf("kind" to "ignored", "peer" to from)
+                val media = if (m.optString("k") == "m") {
+                    parseMedia(m.optJSONObject("md")) ?: return mapOf("kind" to "ignored", "peer" to from)
+                } else {
+                    null
+                }
+                if (text.isEmpty() && media == null) return mapOf("kind" to "ignored", "peer" to from)
                 val c = m.optLong("c", 0)
                 val now = System.currentTimeMillis()
                 // وقت المرسل، بس مو بالمستقبل (ساعة موبايله ممكن تكون غلط)
@@ -733,6 +768,10 @@ object Chat {
                     put("status", if (open) 1 else 0)
                     put("pos", pos)
                     if (replyTo != null) put("reply_to", replyTo)
+                    if (media != null) {
+                        put("media", media.toString())
+                        put("mstate", M_REMOTE)
+                    }
                 })
                 touch(d, from, pos, ts)
                 if (!open) d.execSQL("UPDATE contacts SET unread = unread + 1 WHERE peer = ?", arrayOf<Any>(from))
@@ -740,7 +779,7 @@ object Chat {
                 // طلب مراسلة: «وصلت» بس، لحد ما يقبله (ما بيعرف إني قريت)
                 val s = if (open && accepted) "r" else "d"
                 queueIds(d, from, "r$s", JSONObject().put("k", "r").put("s", s), listOf(id))
-                return mapOf("kind" to "text", "peer" to from, "id" to id)
+                return mapOf("kind" to "text", "peer" to from, "id" to id, "media" to media?.optString("k"))
             }
             "e" -> {
                 // تعديل: بس رسالة منه هو، مش محذوفة، وخلال ٢٤ ساعة من وقتها
@@ -759,11 +798,16 @@ object Chat {
                 val target = m.optString("id")
                 if (!uuidRe.matches(target)) return mapOf("kind" to "ignored", "peer" to from)
                 val since = System.currentTimeMillis() - EDIT_WINDOW_MS - EDIT_GRACE_MS
+                val gone = d.rawQuery(
+                    "SELECT media FROM messages WHERE id = ? AND peer = ? AND dir = $IN AND ts >= ?",
+                    arrayOf(target, from, since.toString()),
+                ).use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null }
                 d.execSQL(
-                    "UPDATE messages SET body = '', edited = 0, deleted = 1, status = MAX(status, 1) " +
+                    "UPDATE messages SET body = '', edited = 0, deleted = 1, status = MAX(status, 1), media = NULL " +
                         "WHERE id = ? AND peer = ? AND dir = $IN AND ts >= ?",
                     arrayOf<Any>(target, from, since),
                 )
+                if (gone != null) dropMediaFile(gone)
                 recountUnread(d, from)
                 return mapOf("kind" to "delete", "peer" to from)
             }
@@ -789,13 +833,18 @@ object Chat {
                 for (i in 0 until minOf(ids.length(), 400)) {
                     val mid = ids.getString(i)
                     d.rawQuery(
-                        "SELECT c, body, ts, reply_to FROM messages WHERE id = ? AND peer = ? AND dir = $MINE AND deleted = 0",
+                        "SELECT c, body, ts, reply_to, media, mstate FROM messages WHERE id = ? AND peer = ? AND dir = $MINE AND deleted = 0",
                         arrayOf(mid, from),
                     ).use { c ->
                         if (c.moveToFirst()) {
                             val q = if (c.isNull(3)) null else c.getString(3)
-                            queue(d, mid, from, "t", textContent(d, c.getLong(0), c.getString(1), c.getLong(2), q))
-                            n++
+                            if (c.isNull(4)) {
+                                queue(d, mid, from, "t", textContent(d, c.getLong(0), c.getString(1), c.getLong(2), q))
+                                n++
+                            } else if (c.getInt(5) == M_READY) {
+                                queue(d, mid, from, "m", mediaContent(d, c.getLong(0), c.getString(1), c.getLong(2), JSONObject(c.getString(4)), q))
+                                n++
+                            }
                         }
                     }
                 }
@@ -852,7 +901,7 @@ object Chat {
     fun chats(ctx: Context): List<Map<String, Any?>> {
         val d = db(ctx)
         return d.rawQuery(
-            "SELECT c.peer, c.phone, c.name, c.unread, m.body, m.ts, m.dir, m.status, c.state, m.deleted FROM contacts c " +
+            "SELECT c.peer, c.phone, c.name, c.unread, m.body, m.ts, m.dir, m.status, c.state, m.deleted, m.media FROM contacts c " +
                 "LEFT JOIN messages m ON m.id = (SELECT id FROM messages WHERE peer = c.peer ORDER BY pos DESC LIMIT 1) " +
                 "ORDER BY c.last_ts DESC LIMIT 500",
             arrayOf<String>(),
@@ -870,6 +919,7 @@ object Chat {
                     "status" to (if (c.isNull(7)) 0 else c.getInt(7)),
                     "state" to c.getInt(8),
                     "deleted" to (!c.isNull(9) && c.getInt(9) == 1),
+                    "mkind" to (if (c.isNull(10)) null else JSONObject(c.getString(10)).optString("k")),
                 ))
             }
             out
@@ -883,7 +933,7 @@ object Chat {
         val n = limit.coerceIn(1, 1000)
         return d.rawQuery(
             "SELECT m.id, m.peer, m.dir, m.body, m.ts, m.status, m.edited, m.deleted, m.reply_to, " +
-                "q.body, q.dir, q.deleted FROM (" +
+                "q.body, q.dir, q.deleted, m.media, m.mstate, q.media FROM (" +
                 "SELECT * FROM messages WHERE peer = ? ORDER BY pos DESC LIMIT $n" +
                 ") m LEFT JOIN messages q ON q.id = m.reply_to ORDER BY m.pos ASC",
             arrayOf(peer),
@@ -898,10 +948,25 @@ object Chat {
                     // الرسالة الأصلية ممكن تكون انمسحت من عندي
                     base["reply_found"] = !c.isNull(9)
                     if (!c.isNull(9)) {
-                        base["reply_body"] = if (c.getInt(11) == 1) "" else c.getString(9).take(200)
+                        val qBody = c.getString(9).take(200)
+                        val qKind = if (c.isNull(14)) null else JSONObject(c.getString(14)).optString("k")
+                        base["reply_body"] = if (c.getInt(11) == 1) "" else qBody.ifEmpty { mediaLabel(qKind) }
+                        base["reply_kind"] = qKind
                         base["reply_mine"] = c.getInt(10) == MINE
                         base["reply_deleted"] = c.getInt(11) == 1
                     }
+                }
+                if (!c.isNull(12)) {
+                    // الوسائط: كل شي إلا المفتاح (ما بيطلع من Kotlin)
+                    val md = JSONObject(c.getString(12))
+                    base["mkind"] = md.optString("k")
+                    base["mid"] = md.optString("mid")
+                    base["msize"] = md.optLong("size")
+                    base["mw"] = md.optInt("w")
+                    base["mh"] = md.optInt("h")
+                    base["mdur"] = md.optLong("dur")
+                    base["mthumb"] = md.optString("th").ifEmpty { null }
+                    base["mstate"] = c.getInt(13)
                 }
                 out.add(base)
             }
@@ -916,12 +981,20 @@ object Chat {
     fun unreadPreview(ctx: Context, peer: String, limit: Int): Pair<List<String>, Int> {
         val d = db(ctx)
         val lines = d.rawQuery(
-            "SELECT body FROM (SELECT body, pos FROM messages WHERE peer = ? AND dir = $IN AND status = 0 AND deleted = 0 " +
+            "SELECT body, media FROM (SELECT body, media, pos FROM messages WHERE peer = ? AND dir = $IN AND status = 0 AND deleted = 0 " +
                 "ORDER BY pos DESC LIMIT ${limit.coerceIn(1, 20)}) ORDER BY pos ASC",
             arrayOf(peer),
         ).use { c ->
             val out = mutableListOf<String>()
-            while (c.moveToNext()) out.add(c.getString(0))
+            while (c.moveToNext()) {
+                val body = c.getString(0)
+                if (c.isNull(1)) {
+                    out.add(body)
+                } else {
+                    val label = mediaLabel(JSONObject(c.getString(1)).optString("k"))
+                    out.add(if (body.isEmpty()) label else "$label: $body")
+                }
+            }
             out
         }
         val total = d.rawQuery(
@@ -929,6 +1002,273 @@ object Chat {
             arrayOf(peer),
         ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
         return lines to total
+    }
+
+    // ───────────── الدفعة ٢: الوسائط ─────────────
+
+    private var appDir: File? = null
+
+    fun mediaLabel(kind: String?): String = when (kind) {
+        "image" -> "📷 صورة"
+        "video" -> "🎥 فيديو"
+        "voice" -> "🎤 رسالة صوتية"
+        else -> "ملف"
+    }
+
+    /** وصف الوسائط من رسالة واصلة: منتأكد من كل حقل قبل ما نخزّنه. */
+    private fun parseMedia(md: JSONObject?): JSONObject? {
+        if (md == null) return null
+        val kind = md.optString("k")
+        val mid = md.optString("mid")
+        val key = md.optString("key")
+        val size = md.optLong("size")
+        if (kind !in MEDIA_KINDS || !v4Re.matches(mid) || size <= 0 || size > MAX_MEDIA) return null
+        val raw = try {
+            b64d(key)
+        } catch (_: Exception) {
+            return null
+        }
+        if (raw.size != 64) return null
+        val out = JSONObject()
+            .put("k", kind)
+            .put("mid", mid)
+            .put("key", key)
+            .put("size", size)
+            .put("mime", md.optString("mime").take(40))
+            .put("w", md.optInt("w").coerceIn(0, 10000))
+            .put("h", md.optInt("h").coerceIn(0, 10000))
+            .put("dur", md.optLong("dur").coerceIn(0, 20L * 60 * 1000))
+        val th = md.optString("th")
+        if (th.isNotEmpty() && th.length <= MAX_THUMB) out.put("th", th)
+        return out
+    }
+
+    private fun mediaContent(d: SQLiteDatabase, c: Long, caption: String, ts: Long, md: JSONObject, replyTo: String?): JSONObject {
+        val o = JSONObject()
+            .put("k", "m")
+            .put("c", c)
+            .put("x", caption)
+            .put("ts", ts)
+            .put("md", md)
+            .put("p", metaText(d, "phone") ?: "")
+            .put("n", metaText(d, "name") ?: "")
+        if (replyTo != null) o.put("q", replyTo)
+        return o
+    }
+
+    private fun mediaOf(d: SQLiteDatabase, id: String): String? =
+        d.rawQuery("SELECT media FROM messages WHERE id = ?", arrayOf(id)).use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null
+        }
+
+    private fun encFile(mid: String): File? = appDir?.let { File(File(it, "media"), "$mid.enc") }
+
+    private fun dropMediaFile(mediaJson: String) {
+        try {
+            val mid = JSONObject(mediaJson).optString("mid")
+            if (v4Re.matches(mid)) encFile(mid)?.delete()
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * رسالة وسائط جديدة مني: منشفّر الملف (بمفتاح جديد) ومنحفظ الرسالة فوراً.
+     * ما بتدخل الدور لحد ما ينرفع الملف (mediaUploaded).
+     */
+    @Synchronized
+    fun addMedia(ctx: Context, peer: String, p: Map<String, Any?>, caption: String, replyTo: String?): Map<String, Any?> {
+        appDir = ctx.filesDir
+        val d = db(ctx)
+        val kind = p["kind"] as? String ?: ""
+        require(kind in MEDIA_KINDS) { "bad_kind" }
+        val plain = File(p["path"] as? String ?: "")
+        require(plain.exists() && plain.canonicalPath.startsWith(Media.prepDir(ctx).canonicalPath)) { "bad_path" }
+        require(plain.length() in 1..Media.MAX_FILE) { "too_big" }
+        when (stateOf(d, peer)) {
+            null -> throw IllegalStateException("no_contact")
+            STATE_BLOCKED -> throw IllegalStateException("blocked")
+        }
+        val mid = UUID.randomUUID().toString()
+        val key = MediaCrypto.newKey()
+        val enc = File(Media.storeDir(ctx), "$mid.enc")
+        val size = try {
+            MediaCrypto.encrypt(plain, enc, key)
+        } finally {
+            plain.delete() // النسخة غير المشفّرة ما بتضل أبداً
+        }
+        val md = JSONObject()
+            .put("k", kind)
+            .put("mid", mid)
+            .put("key", b64(key))
+            .put("size", size)
+            .put("mime", (p["mime"] as? String ?: "").take(40))
+            .put("w", (p["w"] as? Number)?.toInt() ?: 0)
+            .put("h", (p["h"] as? Number)?.toInt() ?: 0)
+            .put("dur", (p["dur"] as? Number)?.toLong() ?: 0L)
+        (p["thumb"] as? String)?.takeIf { it.length <= MAX_THUMB }?.let { md.put("th", it) }
+        val body = caption.trim().take(MAX_TEXT)
+        val q = replyTo?.takeIf { uuidRe.matches(it) }
+        return tx(d) {
+            if (stateOf(d, peer) == STATE_REQUEST) {
+                d.execSQL("UPDATE contacts SET state = $STATE_OK WHERE peer = ?", arrayOf<Any>(peer))
+                peersDirty(d)
+            }
+            val c = d.rawQuery("SELECT next_c FROM contacts WHERE peer = ?", arrayOf(peer)).use { cur ->
+                if (cur.moveToFirst()) cur.getLong(0) else 0L
+            }
+            d.execSQL("UPDATE contacts SET next_c = next_c + 1 WHERE peer = ?", arrayOf<Any>(peer))
+            val id = UUID.randomUUID().toString()
+            val now = System.currentTimeMillis()
+            val pos = nextPos(d, peer)
+            d.insert("messages", null, ContentValues().apply {
+                put("id", id)
+                put("peer", peer)
+                put("dir", MINE)
+                put("c", c)
+                put("body", body)
+                put("ts", now)
+                put("status", PENDING)
+                put("pos", pos)
+                put("media", md.toString())
+                put("mstate", M_SENDING)
+                if (q != null) put("reply_to", q)
+            })
+            touch(d, peer, pos, now)
+            mapOf("id" to id, "mid" to mid, "path" to enc.absolutePath, "size" to size, "peer" to peer)
+        }
+    }
+
+    /** للرفع (أو إعادته): وين الملف المشفّر ولمين. */
+    @Synchronized
+    fun uploadInfo(ctx: Context, id: String): Map<String, Any?>? {
+        appDir = ctx.filesDir
+        val d = db(ctx)
+        return d.rawQuery(
+            "SELECT peer, media FROM messages WHERE id = ? AND dir = $MINE AND deleted = 0 AND media IS NOT NULL AND mstate IN ($M_SENDING, $M_FAILED)",
+            arrayOf(id),
+        ).use { c ->
+            if (!c.moveToFirst()) return null
+            val md = JSONObject(c.getString(1))
+            val f = encFile(md.optString("mid")) ?: return null
+            if (!f.exists()) return null
+            mapOf("id" to id, "peer" to c.getString(0), "mid" to md.optString("mid"), "path" to f.absolutePath, "size" to f.length())
+        }
+    }
+
+    /** الرسائل يلي رفعها انقطع (منكمّلها لما يرجع النت). */
+    @Synchronized
+    fun pendingUploads(ctx: Context): List<String> =
+        db(ctx).rawQuery(
+            "SELECT id FROM messages WHERE dir = $MINE AND deleted = 0 AND media IS NOT NULL AND mstate = $M_SENDING ORDER BY pos",
+            arrayOf<String>(),
+        ).use { c ->
+            val out = mutableListOf<String>()
+            while (c.moveToNext()) out.add(c.getString(0))
+            out
+        }
+
+    /** الملف انرفع: هلأ الرسالة (مع المفتاح) بتدخل الدور لتنبعت مشفّرة. */
+    @Synchronized
+    fun mediaUploaded(ctx: Context, id: String): Boolean {
+        val d = db(ctx)
+        return tx(d) {
+            val row = d.rawQuery(
+                "SELECT peer, c, body, ts, media, reply_to FROM messages WHERE id = ? AND dir = $MINE AND deleted = 0 AND media IS NOT NULL AND mstate IN ($M_SENDING, $M_FAILED)",
+                arrayOf(id),
+            ).use { c ->
+                if (!c.moveToFirst()) null
+                else listOf(c.getString(0), c.getLong(1), c.getString(2), c.getLong(3), c.getString(4), if (c.isNull(5)) null else c.getString(5))
+            } ?: return@tx false
+            d.execSQL("UPDATE messages SET mstate = $M_READY, status = $PENDING WHERE id = ?", arrayOf<Any>(id))
+            queue(
+                d, id, row[0] as String, "m",
+                mediaContent(d, row[1] as Long, row[2] as String, row[3] as Long, JSONObject(row[4] as String), row[5] as String?),
+            )
+            true
+        }
+    }
+
+    @Synchronized
+    fun mediaUploadFailed(ctx: Context, id: String) {
+        db(ctx).execSQL(
+            "UPDATE messages SET mstate = $M_FAILED WHERE id = ? AND dir = $MINE AND mstate = $M_SENDING",
+            arrayOf<Any>(id),
+        )
+    }
+
+    /** للتنزيل: رقم الملف وحجمه (رسالة واصلة لسا ما نزلت). */
+    @Synchronized
+    fun downloadInfo(ctx: Context, id: String): Map<String, Any?>? {
+        val d = db(ctx)
+        return d.rawQuery(
+            "SELECT media, mstate FROM messages WHERE id = ? AND dir = $IN AND deleted = 0 AND media IS NOT NULL",
+            arrayOf(id),
+        ).use { c ->
+            if (!c.moveToFirst() || c.getInt(1) == M_READY) return null
+            val md = JSONObject(c.getString(0))
+            mapOf("id" to id, "mid" to md.optString("mid"), "size" to md.optLong("size"), "kind" to md.optString("k"))
+        }
+    }
+
+    /**
+     * نزل الملف (لسا مشفّر) بملف مؤقت: منتأكد من توقيعه بالمفتاح يلي إجا بالرسالة،
+     * ومنحفظه مشفّر. إذا التوقيع غلط (حدا لعب فيه): منرفضه.
+     */
+    @Synchronized
+    fun mediaDownloaded(ctx: Context, id: String, tempPath: String): Boolean {
+        appDir = ctx.filesDir
+        val d = db(ctx)
+        val temp = File(tempPath)
+        try {
+            if (!temp.exists() || !temp.canonicalPath.startsWith(ctx.cacheDir.canonicalPath)) return false
+            val md = mediaOf(d, id)?.let { JSONObject(it) } ?: return false
+            val key = b64d(md.optString("key"))
+            if (temp.length() != md.optLong("size") || !MediaCrypto.verify(temp, key)) return false
+            val dest = File(Media.storeDir(ctx), md.optString("mid") + ".enc")
+            if (!temp.renameTo(dest)) {
+                temp.copyTo(dest, overwrite = true)
+            }
+            d.execSQL("UPDATE messages SET mstate = $M_READY WHERE id = ?", arrayOf<Any>(id))
+            return true
+        } finally {
+            temp.delete()
+        }
+    }
+
+    /** الملف ما عاد موجود عالسيرفر (انمسح أو خلصت مدته). */
+    @Synchronized
+    fun mediaGone(ctx: Context, id: String) {
+        db(ctx).execSQL("UPDATE messages SET mstate = $M_FAILED WHERE id = ? AND dir = $IN AND mstate != $M_READY", arrayOf<Any>(id))
+    }
+
+    private fun readyMedia(ctx: Context, id: String): Pair<File, ByteArray>? {
+        appDir = ctx.filesDir
+        val d = db(ctx)
+        val md = d.rawQuery("SELECT media FROM messages WHERE id = ? AND mstate = $M_READY AND deleted = 0", arrayOf(id)).use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) JSONObject(c.getString(0)) else null
+        } ?: return null
+        val f = encFile(md.optString("mid")) ?: return null
+        if (!f.exists()) return null
+        return f to b64d(md.optString("key"))
+    }
+
+    /** صورة مفكوكة بالذاكرة بس (للعرض). */
+    @Synchronized
+    fun mediaBytes(ctx: Context, id: String): ByteArray? {
+        val (f, key) = readyMedia(ctx, id) ?: return null
+        if (f.length() > 16L * 1024 * 1024) return null
+        val out = ByteArrayOutputStream(f.length().toInt())
+        MediaCrypto.decrypt(f, key, out)
+        return out.toByteArray()
+    }
+
+    /** صوت/فيديو: نسخة مفكوكة مؤقتة بـ cache (بتنمسح بعد التشغيل). */
+    @Synchronized
+    fun mediaPlainFile(ctx: Context, id: String, ext: String): File? {
+        val (f, key) = readyMedia(ctx, id) ?: return null
+        val out = File(Media.playDir(ctx), UUID.randomUUID().toString() + "." + ext)
+        out.outputStream().use { MediaCrypto.decrypt(f, key, it) }
+        return out
     }
 
     /** كم شي ناطر ينبعت (للفحص). */

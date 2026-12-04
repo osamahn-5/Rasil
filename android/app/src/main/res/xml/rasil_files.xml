@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- الكاميرا بتكتب الصورة/الفيديو هون بس (مجلد مؤقت خاص بالتطبيق) -->
+<paths>
+    <cache-path name="prep" path="prep/" />
+</paths>

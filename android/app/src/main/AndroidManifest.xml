@@ -3,6 +3,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- الإشعارات (١.٧): أندرويد ١٣ وأحدث بيطلب موافقة المستخدم -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- الدفعة ٢: الرسائل الصوتية (بيسأل المستخدم أول مرة بس) -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <application
         android:label="رسيل"
         android:name=".RasilApp"
@@ -29,6 +31,22 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- الدفعة ٢: عرض الفيديو -->
+        <activity
+            android:name=".VideoActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:theme="@android:style/Theme.Black.NoTitleBar" />
+        <!-- الكاميرا بتكتب بالمجلد المؤقت تبعنا بس -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="app.rasil.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/rasil_files" />
+        </provider>
         <!-- بيستقبل «التنبيه الفاضي» من FCM حتى لو التطبيق مسكّر (١.٧) -->
         <service
             android:name=".PushService"
@@ -62,6 +80,13 @@
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
+        </intent>
+        <!-- الدفعة ٢: تطبيق الكاميرا -->
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+        <intent>
+            <action android:name="android.media.action.VIDEO_CAPTURE" />
         </intent>
     </queries>
 </manifest>

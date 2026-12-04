@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show Uint8List;
 import 'package:flutter/services.dart';
 
 import '../data/session.dart';
@@ -30,6 +31,7 @@ class ChatMsg {
     this.edited = false,
     this.deleted = false,
     this.reply,
+    this.media,
   });
 
   factory ChatMsg.from(Map<Object?, Object?> m) {
@@ -44,6 +46,7 @@ class ChatMsg {
       status: _status((m['status'] as num?)?.toInt() ?? 0),
       edited: m['edited'] == true,
       deleted: m['deleted'] == true,
+      media: m['mkind'] == null ? null : MediaInfo.from(m),
       reply: replyTo == null
           ? null
           : ReplyRef(
@@ -52,6 +55,7 @@ class ChatMsg {
               text: (m['reply_body'] ?? '') as String,
               mine: m['reply_mine'] == true,
               deleted: m['reply_deleted'] == true,
+              kind: m['reply_kind'] as String?,
             ),
     );
   }
@@ -72,12 +76,101 @@ class ChatMsg {
   /// الرسالة يلي عم يرد عليها (إذا في).
   final ReplyRef? reply;
 
+  /// صورة / فيديو / رسالة صوتية (الدفعة ٢). النص (text) وقتها هو التعليق.
+  final MediaInfo? media;
+
   /// بعدها ضمن الـ ٢٤ ساعة للتعديل والحذف عند الجميع؟
   bool get editable =>
       mine &&
       !deleted &&
       status != MsgStatus.failed &&
       DateTime.now().difference(time) < const Duration(hours: 24);
+
+  /// التعديل للنصوص بس (الوسائط بتنحذف وبتنبعت من جديد).
+  bool get textEditable => editable && media == null;
+}
+
+/// نوع الوسائط.
+enum MediaKind { image, video, voice }
+
+/// حالة ملف الوسائط.
+enum MediaState { remote, sending, ready, failed }
+
+/// وصف ملف وسائط (بدون المفتاح: المفتاح ما بيطلع من الخزنة).
+class MediaInfo {
+  const MediaInfo({
+    required this.kind,
+    required this.mid,
+    required this.size,
+    required this.state,
+    this.width = 0,
+    this.height = 0,
+    this.duration = Duration.zero,
+    this.thumb,
+  });
+
+  factory MediaInfo.from(Map<Object?, Object?> m) {
+    final thumb = m['mthumb'] as String?;
+    Uint8List? bytes;
+    if (thumb != null && thumb.isNotEmpty) {
+      try {
+        bytes = base64Decode(thumb);
+      } catch (_) {}
+    }
+    return MediaInfo(
+      kind: switch (m['mkind']) {
+        'video' => MediaKind.video,
+        'voice' => MediaKind.voice,
+        _ => MediaKind.image,
+      },
+      mid: (m['mid'] ?? '') as String,
+      size: (m['msize'] as num?)?.toInt() ?? 0,
+      width: (m['mw'] as num?)?.toInt() ?? 0,
+      height: (m['mh'] as num?)?.toInt() ?? 0,
+      duration: Duration(milliseconds: (m['mdur'] as num?)?.toInt() ?? 0),
+      thumb: bytes,
+      state: switch ((m['mstate'] as num?)?.toInt() ?? 0) {
+        1 => MediaState.sending,
+        2 => MediaState.ready,
+        -1 => MediaState.failed,
+        _ => MediaState.remote,
+      },
+    );
+  }
+
+  final MediaKind kind;
+  final String mid;
+  final int size;
+  final int width;
+  final int height;
+  final Duration duration;
+  final Uint8List? thumb;
+  final MediaState state;
+
+  /// نسبة العرض للطول (للصور والفيديو).
+  double get aspect {
+    if (width <= 0 || height <= 0) return kind == MediaKind.video ? 16 / 9 : 1;
+    return (width / height).clamp(0.5, 2.0);
+  }
+}
+
+String mediaLabel(MediaKind? k) => switch (k) {
+      MediaKind.image => '📷 صورة',
+      MediaKind.video => '🎥 فيديو',
+      MediaKind.voice => '🎤 رسالة صوتية',
+      null => '',
+    };
+
+/// «١٫٢ ميغا» / «٣٤٠ كيلو».
+String sizeLabel(int bytes) {
+  if (bytes >= 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} ميغا';
+  return '${(bytes / 1024).ceil()} كيلو';
+}
+
+/// «1:05».
+String durLabel(Duration d) {
+  final s = d.inSeconds;
+  return '${s ~/ 60}:${(s % 60).toString().padLeft(2, '0')}';
 }
 
 /// اقتباس الرد: الرسالة الأصلية (من عندي).
@@ -88,7 +181,11 @@ class ReplyRef {
     required this.text,
     required this.mine,
     required this.deleted,
+    this.kind,
   });
+
+  /// نوع الأصلية إذا كانت وسائط.
+  final String? kind;
 
   final String id;
 
@@ -150,6 +247,7 @@ class ChatSummary {
     this.lastMine = false,
     this.lastStatus = MsgStatus.pending,
     this.lastDeleted = false,
+    this.lastKind,
   });
 
   factory ChatSummary.from(Map<Object?, Object?> m) {
@@ -162,6 +260,12 @@ class ChatSummary {
       lastMine: dir == 1,
       lastStatus: _status((m['status'] as num?)?.toInt() ?? 0),
       lastDeleted: m['deleted'] == true,
+      lastKind: switch (m['mkind']) {
+        'image' => MediaKind.image,
+        'video' => MediaKind.video,
+        'voice' => MediaKind.voice,
+        _ => null,
+      },
     );
   }
 
@@ -171,10 +275,15 @@ class ChatSummary {
   final bool lastMine;
   final MsgStatus lastStatus;
   final bool lastDeleted;
+  final MediaKind? lastKind;
 
   /// نص آخر رسالة للعرض بالقائمة.
   String get preview {
     if (lastDeleted) return lastMine ? 'حذفتَ هذه الرسالة' : 'تم حذف هذه الرسالة';
+    if (lastKind != null) {
+      final cap = last ?? '';
+      return cap.isEmpty ? mediaLabel(lastKind) : '${mediaLabel(lastKind)}: $cap';
+    }
     return last ?? 'محادثة جديدة';
   }
 }

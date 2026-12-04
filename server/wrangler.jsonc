@@ -40,7 +40,14 @@
     // إرسال الرسائل: ٦٠ بالدقيقة لكل حساب (ضد الإزعاج)
     { "name": "SEND_LIMIT", "namespace_id": "1305", "simple": { "limit": 60, "period": 60 } },
     // سحب الرسائل بعد الإشعار: ٣٠ بالدقيقة لكل حساب
-    { "name": "INBOX_LIMIT", "namespace_id": "1306", "simple": { "limit": 30, "period": 60 } }
+    { "name": "INBOX_LIMIT", "namespace_id": "1306", "simple": { "limit": 30, "period": 60 } },
+    // الدفعة ٢: رفع/تنزيل/مسح ملفات: ٦٠ بالدقيقة لكل حساب
+    { "name": "MEDIA_LIMIT", "namespace_id": "1307", "simple": { "limit": 60, "period": 60 } }
+  ],
+
+  // الدفعة ٢: الملفات المشفّرة (بتنمسح بعد التنزيل، أو لحالها بعد ٣٠ يوم)
+  "r2_buckets": [
+    { "binding": "MEDIA", "bucket_name": "rasil-media" }
   ]
 
   // الأسرار (بـ Cloudflare Secrets، مو هون):

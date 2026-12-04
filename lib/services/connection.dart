@@ -50,6 +50,14 @@ class RasilConnection with WidgetsBindingObserver {
 
   bool get isOnline => _ws != null && state.value == ConnState.online;
 
+  /// إذا التطبيق قدّام المستخدم والاتصال مقطوع، منرجع نتصل فوراً (بدون انتظار).
+  void wake() {
+    if (!_started || !_wanted || _ws != null || _connecting) return;
+    _attempt = 0;
+    _retryTimer?.cancel();
+    _connect();
+  }
+
   /// بيبعت للسيرفر. بيرجّع false إذا ما في اتصال جاهز.
   bool send(Map<String, dynamic> msg) {
     final ws = _ws;

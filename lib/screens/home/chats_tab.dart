@@ -42,10 +42,14 @@ class _ChatsTabState extends State<ChatsTab> {
     super.dispose();
   }
 
+  int _loadSeq = 0;
+
   Future<void> _load() async {
+    final seq = ++_loadSeq;
     try {
       final list = await ChatStore.chats();
-      if (!mounted) return;
+      // قراءة أحدث بلّشت بعدنا: نتيجتنا قديمة
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _chats = list;
         _loaded = true;

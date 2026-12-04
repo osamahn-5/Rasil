@@ -47,11 +47,15 @@ class _ChatScreenState extends State<ChatScreen> {
     super.dispose();
   }
 
+  int _loadSeq = 0;
+
   Future<void> _load() async {
+    final seq = ++_loadSeq;
     try {
       final msgs = await ChatStore.messages(widget.peer);
       final c = await ChatStore.contact(widget.peer);
-      if (!mounted) return;
+      // قراءة أحدث بلّشت بعدنا: نتيجتنا قديمة
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _messages = msgs;
         _contact = c ?? _contact;

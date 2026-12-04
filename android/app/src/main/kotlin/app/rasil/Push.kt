@@ -161,6 +161,12 @@ object Push {
      */
     @Synchronized
     fun fetchAndNotify(ctx: Context) {
+        // التطبيق مفتوح قدّام المستخدم: الاتصال الدايم بيستلم الرسائل هو (بالترتيب،
+        // ومع معرفة المحادثة المفتوحة). ما منستلم من هون حتى ما يصير تضارب.
+        if (visible && onChanged != null) {
+            onChanged?.invoke()
+            return
+        }
         val creds = try {
             Vault.credentials(ctx)
         } catch (e: Exception) {

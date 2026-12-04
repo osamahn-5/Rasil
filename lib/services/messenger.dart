@@ -74,11 +74,20 @@ class Messenger with WidgetsBindingObserver {
     }
   }
 
-  void _changed() => revision.value++;
+  /// منجمّع التحديثات: إذا وصلت ٢٠ رسالة أو علامة ورا بعض، الشاشة بتعيد القراءة مرة وحدة.
+  Timer? _changeTimer;
+
+  void _changed() {
+    _changeTimer ??= Timer(const Duration(milliseconds: 120), () {
+      _changeTimer = null;
+      revision.value++;
+    });
+  }
 
   /// شي تغيّر بالخزنة من برّا (رسائل وصلت بالخلفية عبر الإشعار): منحدّث الشاشات.
   void refresh() {
     _changed();
+    RasilConnection.instance.wake();
     final p = _seenPeer;
     if (p != null) markRead(p);
   }

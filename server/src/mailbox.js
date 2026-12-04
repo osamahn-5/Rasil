@@ -211,17 +211,19 @@ export class Mailbox extends DurableObject {
     }
     await this.#ensureAlarm();
     if (!stored) return { ok: true }; // نفس الرسالة مرة تانية: ولا شي جديد
-    const ws = this.#liveSocket();
+    // منبعتها عالاتصال إذا موجود (حتى لو شكله ميت: ما منخسر شي إذا فشل)
+    const ws = this.#socket();
+    let flushed = false;
     if (ws) {
       try {
         this.#flush(ws); // بالترتيب، حتى لو في رسائل أقدم لسا ما انبعتت
+        flushed = true;
       } catch {
-        // الاتصال مات: الرسالة محفوظة، ومنصحّي الموبايل
-        if (push) this.#maybeWake();
+        // الاتصال مات: الرسالة محفوظة
       }
-    } else if (push) {
-      this.#maybeWake();
     }
+    // منصحّي الموبايل بس إذا ما في اتصال حي فعلاً
+    if (push && !(flushed && this.#liveSocket())) this.#maybeWake();
     return { ok: true };
   }
 

@@ -1,7 +1,7 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 
 import 'chat_store.dart';
 import 'connection.dart';
@@ -20,7 +20,7 @@ import 'push.dart';
 /// - رسالة نصية: طلبين لـ Durable Objects (صندوقي وصندوقه). ولا شي بقاعدة D1.
 /// - «وصلت» أو «انقرت»: نفس الكلفة، بس لدفعة رسائل كاملة مو لكل رسالة.
 /// - أول رسالة لشخص جديد: طلب مفاتيح واحد (HTTP)، وبعدها ما عاد في داعي.
-class Messenger {
+class Messenger with WidgetsBindingObserver {
   Messenger._();
 
   static final Messenger instance = Messenger._();
@@ -30,6 +30,13 @@ class Messenger {
 
   /// المحادثة المفتوحة هلأ (رسائلها بتنحسب مقروءة فوراً).
   String? openPeer;
+
+  /// التطبيق قدّام المستخدم فعلاً؟ إذا لا (الشاشة مطفية، الإشعارات منزّلة، التطبيق بالخلفية)
+  /// الرسائل ما بتنحسب مقروءة حتى لو المحادثة مفتوحة. هيك «انقرت» ما بتنبعت غلط.
+  bool _foreground = true;
+
+  /// المحادثة يلي فعلاً قدّام عيون المستخدم هلأ.
+  String? get _seenPeer => _foreground ? openPeer : null;
 
   StreamSubscription<Map<String, dynamic>>? _sub;
   Future<void> _chain = Future.value();
@@ -52,12 +59,29 @@ class Messenger {
   void start() {
     if (_sub != null) return;
     _sub = RasilConnection.instance.frames.listen(_onFrame);
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState s) {
+    if (s == AppLifecycleState.resumed) {
+      _foreground = true;
+      // رجع للتطبيق: ممكن وصلت رسائل بالخلفية (من الإشعار) → منعيد القراءة،
+      // وإذا المحادثة مفتوحة، رسائلها صارت مقروءة فعلاً (والمرسل بيشوف الصحّين ذهبي)
+      refresh();
+    } else {
+      _foreground = false;
+    }
   }
 
   void _changed() => revision.value++;
 
   /// شي تغيّر بالخزنة من برّا (رسائل وصلت بالخلفية عبر الإشعار): منحدّث الشاشات.
-  void refresh() => _changed();
+  void refresh() {
+    _changed();
+    final p = _seenPeer;
+    if (p != null) markRead(p);
+  }
 
   /// منبعت رمز الإشعارات للسيرفر مع كل اتصال (السيرفر بيكتبه بس إذا تغيّر).
   Future<void> _sendPushToken() async {
@@ -194,7 +218,7 @@ class Messenger {
     if (id is! String || from is! String || body is! String) return;
     Map<Object?, Object?>? r;
     try {
-      r = await ChatStore.receive(from: from, id: id, body: body, openPeer: openPeer);
+      r = await ChatStore.receive(from: from, id: id, body: body, openPeer: _seenPeer);
     } catch (_) {
       // الخزنة ما قدرت تحفظها: ما منعمل ack، فبترجع توصل بالاتصال الجاي
       return;

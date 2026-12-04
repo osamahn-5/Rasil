@@ -59,10 +59,15 @@ class _ChatsTabState extends State<ChatsTab> {
     }
   }
 
+  // طلبات المراسلة ما بتطلع بالقائمة: إلها بطاقة لحالها فوق
+  List<ChatSummary> get _main => _chats.where((c) => c.contact.state != PeerState.request).toList();
+
+  List<ChatSummary> get _requests => _chats.where((c) => c.contact.state == PeerState.request).toList();
+
   List<ChatSummary> get _visible => switch (_tab) {
-        1 => _chats.where((c) => c.contact.unread > 0).toList(),
+        1 => _main.where((c) => c.contact.unread > 0).toList(),
         2 => const <ChatSummary>[], // المجموعات بالمرحلة ٥
-        _ => _chats,
+        _ => _main,
       };
 
   void _push(Widget w) =>
@@ -106,6 +111,7 @@ class _ChatsTabState extends State<ChatsTab> {
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     final visible = _visible;
+    final requests = _requests;
     return ListView(
       padding: const EdgeInsets.only(bottom: kNavSpace),
       children: [
@@ -139,6 +145,22 @@ class _ChatsTabState extends State<ChatsTab> {
             onChanged: (i) => setState(() => _tab = i),
           ),
         ),
+        if (requests.isNotEmpty && _tab == 0)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+            child: GlassCard(
+              onTap: () => _push(const RequestsScreen()),
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+              child: Row(
+                children: [
+                  const Icon(Icons.mark_chat_unread_outlined, color: RasilPalette.navy),
+                  const SizedBox(width: 12),
+                  Expanded(child: Text('طلبات المراسلة', style: t.titleMedium)),
+                  CountBadge(requests.length),
+                ],
+              ),
+            ),
+          ),
         if (_loaded && visible.isEmpty)
           Padding(
             padding: const EdgeInsets.fromLTRB(24, 40, 24, 0),
@@ -209,12 +231,12 @@ class RealChatTile extends StatelessWidget {
                 const SizedBox(height: 2),
                 Row(
                   children: [
-                    if (chat.lastMine) ...[
+                    if (chat.lastMine && !chat.lastDeleted) ...[
                       StatusTick(chat.lastStatus),
                       const SizedBox(width: 4),
                     ],
                     Expanded(
-                      child: Text(chat.last ?? 'محادثة جديدة',
+                      child: Text(chat.preview,
                           maxLines: 1, overflow: TextOverflow.ellipsis, style: t.bodyMedium),
                     ),
                   ],

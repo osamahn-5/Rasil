@@ -7,6 +7,17 @@ import 'chat_store.dart';
 import 'connection.dart';
 import 'push.dart';
 
+/// متصل / آخر ظهور شخص (آخر جواب من السيرفر).
+class Presence {
+  const Presence({this.online = false, this.seen, this.hidden = false});
+
+  final bool online;
+  final DateTime? seen;
+
+  /// مخبّي (إعداده، أو أنا مخبّي تبعي، أو مش بجهات اتصاله).
+  final bool hidden;
+}
+
 /// خدمة الرسائل (المرحلة ١.٦ب): بين الخزنة (Kotlin) والاتصال الدايم.
 ///
 /// - الإرسال: كل شي بيستنّى دوره بجدول «outbox» بالخزنة، وبينبعت واحد ورا التاني
@@ -30,6 +41,22 @@ class Messenger with WidgetsBindingObserver {
 
   /// المحادثة المفتوحة هلأ (رسائلها بتنحسب مقروءة فوراً).
   String? openPeer;
+
+  /// الدفعة ١: مين عم يكتبلي هلأ (لحد إمتى). ما بينخزّن.
+  final ValueNotifier<Map<String, DateTime>> typing = ValueNotifier(const {});
+
+  /// الدفعة ١: متصل / آخر ظهور لكل شخص.
+  final ValueNotifier<Map<String, Presence>> presence = ValueNotifier(const {});
+
+  /// مين بيشوف آخر ظهوري (all / contacts / nobody).
+  final ValueNotifier<String> seenPolicy = ValueNotifier('contacts');
+
+  Timer? _typingTimer;
+  static const _typingShow = Duration(seconds: 6);
+
+  // قائمة جهات الاتصال عند السيرفر: كل تغيير بيزيد الرقم، و«peers_ok» بتأكد آخر إرسال
+  int _peersGen = 0;
+  int? _peersSentGen;
 
   /// التطبيق قدّام المستخدم فعلاً؟ إذا لا (الشاشة مطفية، الإشعارات منزّلة، التطبيق بالخلفية)
   /// الرسائل ما بتنحسب مقروءة حتى لو المحادثة مفتوحة. هيك «انقرت» ما بتنبعت غلط.
@@ -101,11 +128,116 @@ class Messenger with WidgetsBindingObserver {
   // ───────────── الإرسال ─────────────
 
   /// رسالة جديدة من المستخدم: بتنحفظ فوراً وبتطلع عالشاشة، وبتنبعت بالخلفية.
-  Future<ChatMsg?> sendText(String peer, String text) async {
-    final m = await ChatStore.queueText(peer, text);
+  /// الرد على طلب مراسلة = قبوله.
+  Future<ChatMsg?> sendText(String peer, String text, {String? replyTo}) async {
+    final m = await ChatStore.queueText(peer, text, replyTo: replyTo);
+    peersChanged();
     _changed();
     pump();
     return m;
+  }
+
+  /// تعديل رسالتي (خلال ٢٤ ساعة).
+  Future<bool> edit(String peer, String id, String text) async {
+    final ok = await ChatStore.editMessage(peer, id, text);
+    _changed();
+    if (ok) pump();
+    return ok;
+  }
+
+  /// حذف رسالتي عند الجميع (خلال ٢٤ ساعة).
+  Future<bool> deleteForAll(String peer, String id) async {
+    final ok = await ChatStore.deleteForAll(peer, id);
+    _changed();
+    if (ok) pump();
+    return ok;
+  }
+
+  /// حذف رسالة من عندي بس.
+  Future<void> deleteForMe(String peer, String id) async {
+    await ChatStore.deleteForMe(peer, id);
+    _changed();
+  }
+
+  Future<void> accept(String peer) async {
+    await ChatStore.accept(peer);
+    peersChanged();
+    _changed();
+  }
+
+  Future<void> setBlocked(String peer, bool blocked) async {
+    await ChatStore.setBlocked(peer, blocked);
+    peersChanged();
+    _changed();
+  }
+
+  Future<void> ignore(String peer) async {
+    await ChatStore.ignore(peer);
+    _changed();
+  }
+
+  /// جهات الاتصال أو المحظورين تغيّروا: منبعت القائمة للسيرفر (إذا متصلين).
+  void peersChanged() {
+    _peersGen++;
+    _syncPeers();
+  }
+
+  Future<void> _syncPeers() async {
+    if (!RasilConnection.instance.isOnline) return;
+    try {
+      final p = await ChatStore.peersToSync();
+      if (p == null) return;
+      final gen = _peersGen;
+      if (RasilConnection.instance.send({'t': 'peers', 'allow': p['allow'], 'block': p['block']})) {
+        _peersSentGen = gen;
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _syncPrivacy() async {
+    try {
+      seenPolicy.value = await ChatStore.seenPolicy();
+    } catch (_) {}
+    RasilConnection.instance.send({'t': 'privacy', 'seen': seenPolicy.value});
+    await _syncPeers();
+  }
+
+  Future<void> setSeenPolicy(String policy) async {
+    await ChatStore.setSeenPolicy(policy);
+    seenPolicy.value = policy;
+    RasilConnection.instance.send({'t': 'privacy', 'seen': policy});
+  }
+
+  /// «عم يكتب» لشخص (الشاشة بتنظّم كل قديش).
+  void sendTyping(String peer, bool on) {
+    RasilConnection.instance.send({'t': 'typing', 'to': peer, 'on': on});
+  }
+
+  /// منسأل السيرفر: متصل؟ آخر ظهور؟ (طلب صغير، والجواب بيجي على presence)
+  void askPresence(String peer) {
+    RasilConnection.instance.send({'t': 'presence', 'of': peer});
+  }
+
+  void _setTyping(String peer, bool on) {
+    final m = Map<String, DateTime>.of(typing.value);
+    if (on) {
+      m[peer] = DateTime.now().add(_typingShow);
+    } else {
+      m.remove(peer);
+    }
+    typing.value = m;
+    _typingTimer?.cancel();
+    if (m.isNotEmpty) {
+      _typingTimer = Timer(_typingShow, () {
+        final now = DateTime.now();
+        final left = Map<String, DateTime>.of(typing.value)..removeWhere((_, until) => until.isBefore(now));
+        if (left.length != typing.value.length) typing.value = left;
+      });
+    }
+  }
+
+  void _setPresence(String peer, Presence p) {
+    presence.value = {...presence.value, peer: p};
   }
 
   /// فتحنا محادثة: رسائلها صارت مقروءة.
@@ -204,6 +336,30 @@ class Messenger with WidgetsBindingObserver {
       case 'ready':
         pump();
         _sendPushToken();
+        _syncPrivacy();
+      case 'peers_ok':
+        if (_peersSentGen == _peersGen) ChatStore.peersSynced().catchError((_) {});
+      case 'typing':
+        {
+          final from = f['from'];
+          if (from is String) _setTyping(from, f['on'] == true);
+        }
+      case 'presence':
+        {
+        final of = f['of'];
+        if (of is String) {
+          final seen = (f['seen'] as num?)?.toInt();
+          _setPresence(
+            of,
+            f['hidden'] == true
+                ? const Presence(hidden: true)
+                : Presence(
+                    online: f['online'] == true,
+                    seen: seen == null ? null : DateTime.fromMillisecondsSinceEpoch(seen),
+                  ),
+          );
+        }
+        }
       case 'sent':
         if (f['id'] == _waitingId && _waiting?.isCompleted == false) _waiting!.complete('sent');
       case 'error':
@@ -235,8 +391,17 @@ class Messenger with WidgetsBindingObserver {
     _ack(id);
     switch (r?['kind']) {
       case 'text':
+        // وصلت منه رسالة: أكيد ما عاد عم يكتب، وأكيد متصل
+        if (typing.value.containsKey(from)) _setTyping(from, false);
+        {
+          final old = presence.value[from];
+          if (old != null && !old.hidden) _setPresence(from, const Presence(online: true));
+        }
         _changed();
         _schedulePump(_receiptDelay);
+      case 'edit':
+      case 'delete':
+        _changed();
       case 'receipt':
         _changed();
       case 'retry':

@@ -116,7 +116,42 @@ class MainActivity : FlutterActivity() {
                                 ctx,
                                 call.argument<String>("peer") ?: "",
                                 call.argument<String>("text") ?: "",
+                                call.argument<String>("replyTo"),
                             )
+                            // الدفعة ١
+                            "editMessage" -> Chat.editMessage(
+                                ctx,
+                                call.argument<String>("peer") ?: "",
+                                call.argument<String>("id") ?: "",
+                                call.argument<String>("text") ?: "",
+                            )
+                            "deleteForAll" -> Chat.deleteForAll(
+                                ctx,
+                                call.argument<String>("peer") ?: "",
+                                call.argument<String>("id") ?: "",
+                            )
+                            "deleteForMe" -> Chat.deleteForMe(
+                                ctx,
+                                call.argument<String>("peer") ?: "",
+                                call.argument<String>("id") ?: "",
+                            )
+                            "accept" -> Chat.accept(ctx, call.argument<String>("peer") ?: "")
+                            "setBlocked" -> Chat.setBlocked(
+                                ctx,
+                                call.argument<String>("peer") ?: "",
+                                call.argument<Boolean>("blocked") ?: false,
+                            )
+                            "ignore" -> Chat.ignore(ctx, call.argument<String>("peer") ?: "")
+                            "peersToSync" -> Chat.peersToSync(ctx)
+                            "peersSynced" -> {
+                                Chat.peersSynced(ctx)
+                                true
+                            }
+                            "seenPolicy" -> Chat.seenPolicy(ctx)
+                            "setSeenPolicy" -> {
+                                Chat.setSeenPolicy(ctx, call.argument<String>("policy") ?: "")
+                                true
+                            }
                             "nextOutgoing" -> Chat.nextOutgoing(ctx)
                             "markSent" -> {
                                 Chat.markSent(ctx, call.argument<String>("id") ?: "")

@@ -16,6 +16,17 @@
 //                    {t:'send', ..., push:false}  رسالة ما بدها تنبيه (علامات وصلت/انقرت)
 //   إذا وصلت رسالة وصاحب الصندوق مو متصل: «تنبيه فاضي» واحد بالدقيقة بالكتير.
 //   الموبايل بيصحى وبيسحب رسائله بـ POST /v1/inbox (pull هون).
+//
+// الدفعة ١ (السيرفر 0.7.0): الخصوصية والحضور. ولا شي من هون بينخزّن كرسالة.
+//   موبايل ← سيرفر:  {t:'peers', allow:[ids], block:[ids]}  القائمة كاملة (بتنبعت بس إذا تغيّرت)
+//                     allow: جهات اتصالي (بيقدروا يشوفوا «عم يكتب» و«آخر ظهور» حسب إعدادي)
+//                     block: المحظورين (رسائلهم بتنرمى هون بالسيرفر، بدون ما يعرفوا)
+//                    {t:'privacy', seen:'all'|'contacts'|'nobody'}  مين بيشوف آخر ظهوري
+//                    {t:'typing', to, on}        «عم يكتب» (بيوصل بس إذا الطرف التاني متصل هلأ)
+//                    {t:'presence', of}          متصل؟ آخر ظهور؟
+//   سيرفر ← موبايل:  {t:'typing', from, on}
+//                    {t:'presence', of, online, seen} أو {t:'presence', of, hidden:true}
+//   متل واتساب: يلي مخبّي آخر ظهوره ما بيشوف آخر ظهور غيره.
 
 import { DurableObject } from 'cloudflare:workers';
 import { sendWake } from './push.js';
@@ -25,6 +36,10 @@ const CLEANUP_EVERY_MS = 24 * 60 * 60 * 1000; // تنظيف مرة باليوم
 const MAX_BODY_BYTES = 64 * 1024; // رسالة نصية مشفّرة ما بتوصل لهالحجم
 const MAX_FRAME = 96 * 1024; // أكبر رسالة JSON عبر الاتصال (base64 بيكبّر الحجم ٣٣٪)
 const SEND_BATCH = 50; // كم رسالة ناطرة منبعت دفعة وحدة
+const MAX_PEERS = 5000; // حد قائمة جهات الاتصال والمحظورين
+const TYPING_EVERY_MS = 2000; // «عم يكتب» مرة كل ثانيتين بالكتير لنفس الشخص
+const PEER_ALLOWED = 1;
+const PEER_BLOCKED = 2;
 const PUSH_EVERY_MS = 60 * 1000; // تنبيه واحد بالدقيقة بالكتير لنفس الشخص (إذا ما سحب رسائله)
 const SOCKET_STALE_MS = 45 * 1000; // الموبايل بيبعت ping كل ٢٥ ثانية: إذا سكت ٤٥ ثانية فالاتصال ميت
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -68,6 +83,10 @@ export class Mailbox extends DurableObject {
       this.sql.exec('ALTER TABLE messages ADD COLUMN sender TEXT');
     }
     this.sql.exec('CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)');
+    // الدفعة ١: جهات اتصال صاحب الصندوق (1) والمحظورين (2)
+    this.sql.exec('CREATE TABLE IF NOT EXISTS peers (id TEXT PRIMARY KEY, st INTEGER NOT NULL)');
+    // آخر «عم يكتب» لكل شخص (بالذاكرة بس، مش بالقاعدة)
+    this.typingAt = new Map();
     // «ping» من الموبايل بيرد عليه كلاود فلير بـ «pong» لحاله، بدون ما يصحّي الصندوق
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }
@@ -203,6 +222,8 @@ export class Mailbox extends DurableObject {
   async deliver(myId, from, id, body, push = true) {
     if (!UUID_RE.test(myId) || !UUID_RE.test(from)) return { ok: false, error: 'bad_account' };
     if (!(await this.#isActive(myId))) return { ok: false, error: 'not_on_rasil' };
+    // محظور: منرمي الرسالة بصمت (هو بيشوفها «انبعتت» بس، متل واتساب)
+    if (this.#peerState(from) === PEER_BLOCKED) return { ok: true };
     let stored;
     try {
       stored = this.#store(id, from, body);
@@ -261,6 +282,56 @@ export class Mailbox extends DurableObject {
       return;
     }
 
+    if (msg.t === 'peers') {
+      this.#setPeers(msg.allow, msg.block);
+      return ws.send(JSON.stringify({ t: 'peers_ok' }));
+    }
+
+    if (msg.t === 'privacy') {
+      if (['all', 'contacts', 'nobody'].includes(msg.seen)) this.#setMeta('seen_policy', msg.seen);
+      return;
+    }
+
+    if (msg.t === 'typing') {
+      const to = msg.to;
+      if (typeof to !== 'string' || !UUID_RE.test(to) || to === me) return;
+      // ما منبعت «عم يكتب» إلا لجهات اتصالي (ومش للمحظورين)
+      if (this.#peerState(to) !== PEER_ALLOWED) return;
+      const on = msg.on === true;
+      if (on) {
+        const last = this.typingAt.get(to) || 0;
+        if (Date.now() - last < TYPING_EVERY_MS) return;
+        this.typingAt.set(to, Date.now());
+      } else {
+        this.typingAt.delete(to);
+      }
+      try {
+        const box = this.env.MAILBOX.get(this.env.MAILBOX.idFromName(to));
+        await box.ephemeral(me, { t: 'typing', from: me, on });
+      } catch {
+        // مش مهم: «عم يكتب» ما بينخزّن
+      }
+      return;
+    }
+
+    if (msg.t === 'presence') {
+      const of = msg.of;
+      if (typeof of !== 'string' || !UUID_RE.test(of) || of === me) return;
+      const hidden = { t: 'presence', of, hidden: true };
+      // متل واتساب: إذا أنا مخبّي آخر ظهوري، ما بشوف آخر ظهور غيري
+      if (this.#getMeta('seen_policy') === 'nobody' || this.#peerState(of) === PEER_BLOCKED) {
+        return ws.send(JSON.stringify(hidden));
+      }
+      let r = null;
+      try {
+        const box = this.env.MAILBOX.get(this.env.MAILBOX.idFromName(of));
+        r = await box.presenceFor(me);
+      } catch {
+        r = null;
+      }
+      return ws.send(JSON.stringify(r ? { t: 'presence', of, online: r.online, seen: r.seen } : hidden));
+    }
+
     if (msg.t === 'ack') {
       await this.ack(msg.ids);
       // إذا لسا في رسائل ناطرة ما انبعتت، منبعت الدفعة الجاية
@@ -313,6 +384,7 @@ export class Mailbox extends DurableObject {
   }
 
   async webSocketClose(ws, code) {
+    this.#setMeta('seen_at', String(Date.now())); // آخر ظهور
     try {
       ws.close(code === 1005 || code === 1006 ? 1000 : code, 'bye');
     } catch {
@@ -321,6 +393,7 @@ export class Mailbox extends DurableObject {
   }
 
   async webSocketError(ws) {
+    this.#setMeta('seen_at', String(Date.now()));
     try {
       ws.close(1011, 'error');
     } catch {
@@ -396,6 +469,63 @@ export class Mailbox extends DurableObject {
       removed += this.sql.exec('DELETE FROM messages WHERE id = ?', String(id)).rowsWritten;
     }
     return { removed };
+  }
+
+  // ───────────── الدفعة ١: جهات الاتصال، الحظر، الحضور ─────────────
+
+  #peerState(id) {
+    const row = this.sql.exec('SELECT st FROM peers WHERE id = ?', id).toArray()[0];
+    return row ? row.st : 0;
+  }
+
+  /** القائمة كاملة من الموبايل. منكتب بس الفرق (أقل كتابة ممكنة). */
+  #setPeers(allow, block) {
+    const clean = (a) =>
+      Array.isArray(a) ? [...new Set(a.filter((x) => typeof x === 'string' && UUID_RE.test(x)))].slice(0, MAX_PEERS) : [];
+    const want = new Map();
+    for (const id of clean(allow)) want.set(id, PEER_ALLOWED);
+    for (const id of clean(block)) want.set(id, PEER_BLOCKED); // الحظر أقوى
+    const have = new Map(this.sql.exec('SELECT id, st FROM peers').toArray().map((r) => [r.id, r.st]));
+    for (const [id] of have) {
+      if (!want.has(id)) this.sql.exec('DELETE FROM peers WHERE id = ?', id);
+    }
+    for (const [id, st] of want) {
+      if (have.get(id) !== st) this.sql.exec('INSERT OR REPLACE INTO peers (id, st) VALUES (?, ?)', id, st);
+    }
+  }
+
+  /** «عم يكتب» من حساب تاني (RPC). بيوصل بس إذا أنا متصل هلأ، وما بينخزّن. */
+  async ephemeral(from, frame) {
+    if (!UUID_RE.test(from) || this.#peerState(from) !== PEER_ALLOWED) return;
+    const ws = this.#liveSocket();
+    if (!ws) return;
+    try {
+      ws.send(JSON.stringify(frame));
+    } catch {
+      // الاتصال مات
+    }
+  }
+
+  /** حساب تاني بدو يعرف إذا أنا متصل وآخر ظهوري (RPC). حسب إعدادي. */
+  async presenceFor(asker) {
+    if (!UUID_RE.test(asker)) return null;
+    const st = this.#peerState(asker);
+    if (st === PEER_BLOCKED) return null;
+    const policy = this.#getMeta('seen_policy') || 'contacts';
+    if (policy === 'nobody') return null;
+    if (policy === 'contacts' && st !== PEER_ALLOWED) return null;
+    const live = this.#liveSocket();
+    let seen = Number(this.#getMeta('seen_at') || 0);
+    const ws = this.#socket();
+    if (ws) {
+      try {
+        const t = this.ctx.getWebSocketAutoResponseTimestamp(ws);
+        if (t) seen = Math.max(seen, t.getTime());
+      } catch {
+        // منكمّل
+      }
+    }
+    return { online: !!live, seen: seen || null };
   }
 
   /** المرسل حذف رسالة لسا ما وصلت: منشيلها من الصندوق. */

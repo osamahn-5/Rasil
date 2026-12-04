@@ -53,6 +53,15 @@ object Chat {
     private const val MINE = 1
     private const val SYSTEM = 2
 
+    // حالة الشخص عندي (الدفعة ١)
+    const val STATE_REQUEST = 0 // طلب مراسلة: ما بيعرف إني قريت، وما بيشوف آخر ظهوري
+    const val STATE_OK = 1 // جهة اتصال
+    const val STATE_BLOCKED = 2 // محظور
+
+    // التعديل والحذف عند الجميع: خلال ٢٤ ساعة (و١٠ دقايق سماح لفرق الساعات)
+    private const val EDIT_WINDOW_MS = 24L * 60 * 60 * 1000
+    private const val EDIT_GRACE_MS = 10L * 60 * 1000
+
     fun createTables(d: SQLiteDatabase) {
         VaultStore.createTables(d)
         d.execSQL(
@@ -75,8 +84,32 @@ object Chat {
         )
         // رسائل وصلتنا وما قدرنا نفكها (منطلب إعادتها)
         d.execSQL("CREATE TABLE IF NOT EXISTS failed_in (id TEXT PRIMARY KEY, peer TEXT NOT NULL)")
+        // الدفعة ١: الرد، التعديل، الحذف عند الجميع، الطلبات والحظر
+        addColumn(d, "messages", "reply_to", "TEXT")
+        addColumn(d, "messages", "edited", "INTEGER NOT NULL DEFAULT 0")
+        addColumn(d, "messages", "deleted", "INTEGER NOT NULL DEFAULT 0")
+        addColumn(d, "contacts", "state", "INTEGER NOT NULL DEFAULT 1")
         repairOrder(d)
     }
+
+    private fun addColumn(d: SQLiteDatabase, table: String, col: String, def: String) {
+        val has = d.rawQuery("PRAGMA table_info($table)", arrayOf<String>()).use { c ->
+            var found = false
+            while (c.moveToNext()) if (c.getString(1) == col) found = true
+            found
+        }
+        if (!has) d.execSQL("ALTER TABLE $table ADD COLUMN $col $def")
+    }
+
+    // قائمة جهات الاتصال والمحظورين عند السيرفر لازم تتحدّث
+    private fun peersDirty(d: SQLiteDatabase) {
+        d.execSQL("DELETE FROM meta WHERE k = 'peers_synced'")
+    }
+
+    private fun stateOf(d: SQLiteDatabase, peer: String): Int? =
+        d.rawQuery("SELECT state FROM contacts WHERE peer = ?", arrayOf(peer)).use { c ->
+            if (c.moveToFirst()) c.getInt(0) else null
+        }
 
     /**
      * إصلاح لمرة وحدة (dev-69): النسخ القديمة كانت تحط الرسالة الواردة حسب عدّاد المرسل،
@@ -317,7 +350,13 @@ object Chat {
             val store = VaultStore(d)
             val old = store.getIdentity(addr(peer))
             SessionBuilder(store, addr(peer), addr(myId)).process(bundle)
+            val before = stateOf(d, peer)
             ensureContact(d, peer, phone, null, verified = true)
+            // أنا يلي بلّشت المحادثة برقمه: جهة اتصال (إلا إذا محظور)
+            if (phone.isNotEmpty() && (before == null || before == STATE_REQUEST)) {
+                d.execSQL("UPDATE contacts SET state = $STATE_OK WHERE peer = ?", arrayOf<Any>(peer))
+                peersDirty(d)
+            }
             if (old != null && old != identity) {
                 addSystem(d, peer, "تغيّر مفتاح الأمان لهذه المحادثة، ربما أعاد التسجيل.")
             }
@@ -337,11 +376,20 @@ object Chat {
 
     /** رسالة نصية جديدة: بتنحفظ فوراً (بتطلع عالشاشة) وبتستنّى دورها لتنبعت. */
     @Synchronized
-    fun queueText(ctx: Context, peer: String, text: String): Map<String, Any?> {
+    fun queueText(ctx: Context, peer: String, text: String, replyTo: String? = null): Map<String, Any?> {
         val d = db(ctx)
         val body = text.trim().take(MAX_TEXT)
         require(body.isNotEmpty()) { "empty" }
+        val q = replyTo?.takeIf { uuidRe.matches(it) }
         return tx(d) {
+            when (stateOf(d, peer)) {
+                STATE_BLOCKED -> throw IllegalStateException("blocked")
+                // ردّيت على طلب مراسلة: يعني قبلته
+                STATE_REQUEST -> {
+                    d.execSQL("UPDATE contacts SET state = $STATE_OK WHERE peer = ?", arrayOf<Any>(peer))
+                    peersDirty(d)
+                }
+            }
             val c = d.rawQuery("SELECT next_c FROM contacts WHERE peer = ?", arrayOf(peer)).use { cur ->
                 if (cur.moveToFirst()) cur.getLong(0) else throw IllegalStateException("no_contact")
             }
@@ -358,20 +406,182 @@ object Chat {
                 put("ts", now)
                 put("status", PENDING)
                 put("pos", pos)
+                if (q != null) put("reply_to", q)
             })
             touch(d, peer, pos, now)
-            queue(d, id, peer, "t", textContent(d, c, body, now))
+            queue(d, id, peer, "t", textContent(d, c, body, now, q))
             mapOf("id" to id, "peer" to peer, "dir" to MINE, "body" to body, "ts" to now, "status" to PENDING)
         }
     }
 
-    private fun textContent(d: SQLiteDatabase, c: Long, body: String, ts: Long) = JSONObject()
-        .put("k", "t")
-        .put("c", c)
-        .put("x", body)
-        .put("ts", ts)
-        .put("p", metaText(d, "phone") ?: "")
-        .put("n", metaText(d, "name") ?: "")
+    private fun textContent(d: SQLiteDatabase, c: Long, body: String, ts: Long, replyTo: String? = null): JSONObject {
+        val o = JSONObject()
+            .put("k", "t")
+            .put("c", c)
+            .put("x", body)
+            .put("ts", ts)
+            .put("p", metaText(d, "phone") ?: "")
+            .put("n", metaText(d, "name") ?: "")
+        if (replyTo != null) o.put("q", replyTo)
+        return o
+    }
+
+    private fun recountUnread(d: SQLiteDatabase, peer: String) {
+        d.execSQL(
+            "UPDATE contacts SET unread = (SELECT COUNT(*) FROM messages WHERE peer = ? AND dir = $IN AND status = 0 AND deleted = 0) WHERE peer = ?",
+            arrayOf<Any>(peer, peer),
+        )
+    }
+
+    /** رسالة مني بعدها ضمن الـ ٢٤ ساعة؟ (للتعديل والحذف عند الجميع) */
+    private fun myEditable(d: SQLiteDatabase, peer: String, id: String): Boolean =
+        d.rawQuery(
+            "SELECT 1 FROM messages WHERE id = ? AND peer = ? AND dir = $MINE AND deleted = 0 AND status != $FAILED AND ts >= ?",
+            arrayOf(id, peer, (System.currentTimeMillis() - EDIT_WINDOW_MS).toString()),
+        ).use { it.moveToFirst() }
+
+    /** الرسالة الأصلية لسا ما طلعت من الموبايل أبداً؟ (منعدّلها/منشيلها من الدور مباشرة) */
+    private fun unsentRow(d: SQLiteDatabase, id: String): Boolean =
+        d.rawQuery("SELECT 1 FROM outbox WHERE id = ? AND tried = 0", arrayOf(id)).use { it.moveToFirst() }
+
+    /** تعديل رسالتي (خلال ٢٤ ساعة). */
+    @Synchronized
+    fun editMessage(ctx: Context, peer: String, id: String, text: String): Boolean {
+        val d = db(ctx)
+        val body = text.trim().take(MAX_TEXT)
+        require(body.isNotEmpty()) { "empty" }
+        return tx(d) {
+            if (!myEditable(d, peer, id)) return@tx false
+            d.execSQL("UPDATE messages SET body = ?, edited = 1 WHERE id = ?", arrayOf<Any>(body, id))
+            if (unsentRow(d, id)) {
+                // لسا ما انبعتت: منبعتها معدّلة من الأساس
+                d.rawQuery("SELECT c, ts, reply_to FROM messages WHERE id = ?", arrayOf(id)).use { c ->
+                    if (c.moveToFirst()) {
+                        val q = if (c.isNull(2)) null else c.getString(2)
+                        d.update(
+                            "outbox",
+                            ContentValues().apply { put("content", textContent(d, c.getLong(0), body, c.getLong(1), q).toString()) },
+                            "id = ?",
+                            arrayOf(id),
+                        )
+                    }
+                }
+            } else {
+                queue(d, UUID.randomUUID().toString(), peer, "e",
+                    JSONObject().put("k", "e").put("id", id).put("x", body))
+            }
+            true
+        }
+    }
+
+    /** حذف رسالتي عند الجميع (خلال ٢٤ ساعة). النص بينمسح من عندي كمان. */
+    @Synchronized
+    fun deleteForAll(ctx: Context, peer: String, id: String): Boolean {
+        val d = db(ctx)
+        return tx(d) {
+            if (!myEditable(d, peer, id)) return@tx false
+            d.execSQL("UPDATE messages SET body = '', edited = 0, deleted = 1 WHERE id = ?", arrayOf<Any>(id))
+            if (unsentRow(d, id)) {
+                // ما طلعت أبداً: منشيلها من الدور وخلص (ما في شي نبعته)
+                d.delete("outbox", "id = ?", arrayOf(id))
+                d.execSQL("UPDATE messages SET status = $SENT WHERE id = ?", arrayOf<Any>(id))
+            } else {
+                queue(d, UUID.randomUUID().toString(), peer, "x", JSONObject().put("k", "x").put("id", id))
+            }
+            true
+        }
+    }
+
+    /** حذف رسالة من عندي بس (أي رسالة). */
+    @Synchronized
+    fun deleteForMe(ctx: Context, peer: String, id: String): Boolean {
+        val d = db(ctx)
+        return tx(d) {
+            // إذا رسالتي لسا ما طلعت: منلغي إرسالها كمان
+            if (unsentRow(d, id)) d.delete("outbox", "id = ? AND peer = ?", arrayOf(id, peer))
+            val n = d.delete("messages", "id = ? AND peer = ?", arrayOf(id, peer))
+            recountUnread(d, peer)
+            n > 0
+        }
+    }
+
+    /** قبول طلب مراسلة. */
+    @Synchronized
+    fun accept(ctx: Context, peer: String): Boolean {
+        val d = db(ctx)
+        return tx(d) {
+            if (stateOf(d, peer) != STATE_REQUEST) return@tx false
+            d.execSQL("UPDATE contacts SET state = $STATE_OK WHERE peer = ?", arrayOf<Any>(peer))
+            peersDirty(d)
+            true
+        }
+    }
+
+    /** حظر أو إلغاء حظر. المحظور رسائله بتنرمى (عندي وبالسيرفر). */
+    @Synchronized
+    fun setBlocked(ctx: Context, peer: String, blocked: Boolean): Boolean {
+        val d = db(ctx)
+        return tx(d) {
+            if (stateOf(d, peer) == null) return@tx false
+            val st = if (blocked) STATE_BLOCKED else STATE_OK
+            d.execSQL("UPDATE contacts SET state = $st WHERE peer = ?", arrayOf<Any>(peer))
+            if (blocked) {
+                // ما منبعتله شي بعد هلأ (ولا حتى علامات)
+                d.delete("outbox", "peer = ?", arrayOf(peer))
+                d.execSQL("UPDATE messages SET status = $FAILED WHERE peer = ? AND dir = $MINE AND status = $PENDING", arrayOf<Any>(peer))
+            }
+            peersDirty(d)
+            true
+        }
+    }
+
+    /** تجاهل طلب مراسلة: بتنمسح المحادثة (وإذا رجع بعت، بيرجع طلب جديد). */
+    @Synchronized
+    fun ignore(ctx: Context, peer: String): Boolean {
+        val d = db(ctx)
+        return tx(d) {
+            if (stateOf(d, peer) != STATE_REQUEST) return@tx false
+            d.delete("messages", "peer = ?", arrayOf(peer))
+            d.delete("outbox", "peer = ?", arrayOf(peer))
+            d.delete("failed_in", "peer = ?", arrayOf(peer))
+            d.delete("contacts", "peer = ?", arrayOf(peer))
+            true
+        }
+    }
+
+    /**
+     * قائمة جهات الاتصال والمحظورين للسيرفر، إذا تغيّرت من آخر مرة (وإلا null).
+     * السيرفر بيستعملها لـ «آخر ظهور» و«عم يكتب»، وليرمي رسائل المحظورين.
+     */
+    @Synchronized
+    fun peersToSync(ctx: Context): Map<String, Any?>? {
+        val d = db(ctx)
+        if (metaText(d, "peers_synced") != null) return null
+        fun list(st: Int) = d.rawQuery("SELECT peer FROM contacts WHERE state = ? LIMIT 2000", arrayOf(st.toString())).use { c ->
+            val out = mutableListOf<String>()
+            while (c.moveToNext()) out.add(c.getString(0))
+            out
+        }
+        return mapOf("allow" to list(STATE_OK), "block" to list(STATE_BLOCKED))
+    }
+
+    @Synchronized
+    fun peersSynced(ctx: Context) {
+        db(ctx).execSQL("INSERT OR REPLACE INTO meta (k, v) VALUES ('peers_synced', X'31')")
+    }
+
+    /** مين بيشوف آخر ظهوري: all / contacts / nobody. */
+    @Synchronized
+    fun seenPolicy(ctx: Context): String = metaText(db(ctx), "seen_policy") ?: "contacts"
+
+    @Synchronized
+    fun setSeenPolicy(ctx: Context, policy: String) {
+        require(policy in setOf("all", "contacts", "nobody")) { "bad_policy" }
+        db(ctx).execSQL(
+            "INSERT OR REPLACE INTO meta (k, v) VALUES ('seen_policy', ?)",
+            arrayOf<Any>(policy.toByteArray(Charsets.UTF_8)),
+        )
+    }
 
     /**
      * أول شي بالدور: بيتشفّر وبيرجع جاهز للإرسال.
@@ -401,7 +611,7 @@ object Chat {
             System.arraycopy(ser, 0, out, 1, ser.size)
             d.execSQL("UPDATE outbox SET tried = 1 WHERE id = ?", arrayOf<Any>(id))
             // push: بس الرسائل النصية بتصحّي موبايل المستلم بإشعار (١.٧)، العلامات لا
-            mapOf("id" to id, "peer" to peer, "body" to b64(out), "push" to (kind == "t"))
+            mapOf("id" to id, "peer" to peer, "body" to b64(out), "push" to (kind == "t" || kind == "x"))
         }
     }
 
@@ -493,6 +703,8 @@ object Chat {
 
     private fun handle(d: SQLiteDatabase, from: String, id: String, m: JSONObject?, openPeer: String?): Map<String, Any?> {
         if (m == null) return mapOf("kind" to "ignored", "peer" to from)
+        // محظور: الجلسة اتقدّمت (فكّينا)، بس ما منحفظ شي وما منرد بشي
+        if (stateOf(d, from) == STATE_BLOCKED) return mapOf("kind" to "blocked", "peer" to from)
         when (m.optString("k")) {
             "t" -> {
                 val text = m.optString("x").take(MAX_TEXT)
@@ -503,7 +715,12 @@ object Chat {
                 val ts = m.optLong("ts", now).coerceIn(0, now)
                 val phone = m.optString("p").takeIf { it.startsWith("+") && it.length in 8..16 }
                 val name = m.optString("n").trim().takeIf { it.isNotEmpty() }
+                val known = stateOf(d, from) != null
                 ensureContact(d, from, phone, name, verified = false)
+                // أول رسالة من حدا مش بجهات اتصالي: طلب مراسلة
+                if (!known) d.execSQL("UPDATE contacts SET state = $STATE_REQUEST WHERE peer = ?", arrayOf<Any>(from))
+                val accepted = stateOf(d, from) == STATE_OK
+                val replyTo = m.optString("q").takeIf { uuidRe.matches(it) }
                 val pos = incomingPos(d, from, c)
                 val open = openPeer == from
                 d.insert("messages", null, ContentValues().apply {
@@ -515,13 +732,40 @@ object Chat {
                     put("ts", ts)
                     put("status", if (open) 1 else 0)
                     put("pos", pos)
+                    if (replyTo != null) put("reply_to", replyTo)
                 })
                 touch(d, from, pos, ts)
                 if (!open) d.execSQL("UPDATE contacts SET unread = unread + 1 WHERE peer = ?", arrayOf<Any>(from))
-                // علامة وحدة بس: إذا المحادثة مفتوحة «انقرت» مباشرة (بدون «وصلت»)
-                val s = if (open) "r" else "d"
+                // علامة وحدة بس: إذا المحادثة مفتوحة «انقرت» مباشرة (بدون «وصلت»).
+                // طلب مراسلة: «وصلت» بس، لحد ما يقبله (ما بيعرف إني قريت)
+                val s = if (open && accepted) "r" else "d"
                 queueIds(d, from, "r$s", JSONObject().put("k", "r").put("s", s), listOf(id))
                 return mapOf("kind" to "text", "peer" to from, "id" to id)
+            }
+            "e" -> {
+                // تعديل: بس رسالة منه هو، مش محذوفة، وخلال ٢٤ ساعة من وقتها
+                val target = m.optString("id")
+                val text = m.optString("x").trim().take(MAX_TEXT)
+                if (!uuidRe.matches(target) || text.isEmpty()) return mapOf("kind" to "ignored", "peer" to from)
+                val since = System.currentTimeMillis() - EDIT_WINDOW_MS - EDIT_GRACE_MS
+                d.execSQL(
+                    "UPDATE messages SET body = ?, edited = 1 WHERE id = ? AND peer = ? AND dir = $IN AND deleted = 0 AND ts >= ?",
+                    arrayOf<Any>(text, target, from, since),
+                )
+                return mapOf("kind" to "edit", "peer" to from)
+            }
+            "x" -> {
+                // حذف عند الجميع: النص بينمسح فعلياً من عندي، وبيضل «تم حذف هذه الرسالة»
+                val target = m.optString("id")
+                if (!uuidRe.matches(target)) return mapOf("kind" to "ignored", "peer" to from)
+                val since = System.currentTimeMillis() - EDIT_WINDOW_MS - EDIT_GRACE_MS
+                d.execSQL(
+                    "UPDATE messages SET body = '', edited = 0, deleted = 1, status = MAX(status, 1) " +
+                        "WHERE id = ? AND peer = ? AND dir = $IN AND ts >= ?",
+                    arrayOf<Any>(target, from, since),
+                )
+                recountUnread(d, from)
+                return mapOf("kind" to "delete", "peer" to from)
             }
             "r" -> {
                 val status = when (m.optString("s")) {
@@ -545,11 +789,12 @@ object Chat {
                 for (i in 0 until minOf(ids.length(), 400)) {
                     val mid = ids.getString(i)
                     d.rawQuery(
-                        "SELECT c, body, ts FROM messages WHERE id = ? AND peer = ? AND dir = $MINE",
+                        "SELECT c, body, ts, reply_to FROM messages WHERE id = ? AND peer = ? AND dir = $MINE AND deleted = 0",
                         arrayOf(mid, from),
                     ).use { c ->
                         if (c.moveToFirst()) {
-                            queue(d, mid, from, "t", textContent(d, c.getLong(0), c.getString(1), c.getLong(2)))
+                            val q = if (c.isNull(3)) null else c.getString(3)
+                            queue(d, mid, from, "t", textContent(d, c.getLong(0), c.getString(1), c.getLong(2), q))
                             n++
                         }
                     }
@@ -576,6 +821,8 @@ object Chat {
             d.execSQL("UPDATE contacts SET unread = 0 WHERE peer = ?", arrayOf<Any>(peer))
             if (ids.isNotEmpty()) {
                 d.execSQL("UPDATE messages SET status = 1 WHERE peer = ? AND dir = $IN AND status = 0", arrayOf<Any>(peer))
+                // طلب مراسلة أو محظور: ما بيعرف إني قريت
+                if (stateOf(d, peer) != STATE_OK) return@tx ids.size
                 for (chunk in ids.chunked(400)) {
                     queueIds(d, peer, "rr", JSONObject().put("k", "r").put("s", "r"), chunk)
                 }
@@ -585,7 +832,7 @@ object Chat {
     }
 
     private fun contactIn(d: SQLiteDatabase, peer: String): Map<String, Any?>? =
-        d.rawQuery("SELECT peer, phone, name, unread, verified FROM contacts WHERE peer = ?", arrayOf(peer)).use { c ->
+        d.rawQuery("SELECT peer, phone, name, unread, verified, state FROM contacts WHERE peer = ?", arrayOf(peer)).use { c ->
             if (!c.moveToFirst()) null
             else mapOf(
                 "peer" to c.getString(0),
@@ -593,6 +840,7 @@ object Chat {
                 "name" to (if (c.isNull(2)) null else c.getString(2)),
                 "unread" to c.getInt(3),
                 "verified" to (c.getInt(4) == 1),
+                "state" to c.getInt(5),
             )
         }
 
@@ -604,7 +852,7 @@ object Chat {
     fun chats(ctx: Context): List<Map<String, Any?>> {
         val d = db(ctx)
         return d.rawQuery(
-            "SELECT c.peer, c.phone, c.name, c.unread, m.body, m.ts, m.dir, m.status FROM contacts c " +
+            "SELECT c.peer, c.phone, c.name, c.unread, m.body, m.ts, m.dir, m.status, c.state, m.deleted FROM contacts c " +
                 "LEFT JOIN messages m ON m.id = (SELECT id FROM messages WHERE peer = c.peer ORDER BY pos DESC LIMIT 1) " +
                 "ORDER BY c.last_ts DESC LIMIT 500",
             arrayOf<String>(),
@@ -620,6 +868,8 @@ object Chat {
                     "ts" to (if (c.isNull(5)) 0L else c.getLong(5)),
                     "dir" to (if (c.isNull(6)) -1 else c.getInt(6)),
                     "status" to (if (c.isNull(7)) 0 else c.getInt(7)),
+                    "state" to c.getInt(8),
+                    "deleted" to (!c.isNull(9) && c.getInt(9) == 1),
                 ))
             }
             out
@@ -632,13 +882,29 @@ object Chat {
         val d = db(ctx)
         val n = limit.coerceIn(1, 1000)
         return d.rawQuery(
-            "SELECT id, peer, dir, body, ts, status FROM (" +
-                "SELECT id, peer, dir, body, ts, status, pos FROM messages WHERE peer = ? ORDER BY pos DESC LIMIT $n" +
-                ") ORDER BY pos ASC",
+            "SELECT m.id, m.peer, m.dir, m.body, m.ts, m.status, m.edited, m.deleted, m.reply_to, " +
+                "q.body, q.dir, q.deleted FROM (" +
+                "SELECT * FROM messages WHERE peer = ? ORDER BY pos DESC LIMIT $n" +
+                ") m LEFT JOIN messages q ON q.id = m.reply_to ORDER BY m.pos ASC",
             arrayOf(peer),
         ).use { c ->
             val out = mutableListOf<Map<String, Any?>>()
-            while (c.moveToNext()) out.add(messageMap(c))
+            while (c.moveToNext()) {
+                val base = messageMap(c).toMutableMap()
+                base["edited"] = c.getInt(6) == 1
+                base["deleted"] = c.getInt(7) == 1
+                if (!c.isNull(8)) {
+                    base["reply_to"] = c.getString(8)
+                    // الرسالة الأصلية ممكن تكون انمسحت من عندي
+                    base["reply_found"] = !c.isNull(9)
+                    if (!c.isNull(9)) {
+                        base["reply_body"] = if (c.getInt(11) == 1) "" else c.getString(9).take(200)
+                        base["reply_mine"] = c.getInt(10) == MINE
+                        base["reply_deleted"] = c.getInt(11) == 1
+                    }
+                }
+                out.add(base)
+            }
             out
         }
     }
@@ -650,7 +916,7 @@ object Chat {
     fun unreadPreview(ctx: Context, peer: String, limit: Int): Pair<List<String>, Int> {
         val d = db(ctx)
         val lines = d.rawQuery(
-            "SELECT body FROM (SELECT body, pos FROM messages WHERE peer = ? AND dir = $IN AND status = 0 " +
+            "SELECT body FROM (SELECT body, pos FROM messages WHERE peer = ? AND dir = $IN AND status = 0 AND deleted = 0 " +
                 "ORDER BY pos DESC LIMIT ${limit.coerceIn(1, 20)}) ORDER BY pos ASC",
             arrayOf(peer),
         ).use { c ->
@@ -659,7 +925,7 @@ object Chat {
             out
         }
         val total = d.rawQuery(
-            "SELECT COUNT(*) FROM messages WHERE peer = ? AND dir = $IN AND status = 0",
+            "SELECT COUNT(*) FROM messages WHERE peer = ? AND dir = $IN AND status = 0 AND deleted = 0",
             arrayOf(peer),
         ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
         return lines to total

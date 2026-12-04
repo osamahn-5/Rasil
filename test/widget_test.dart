@@ -135,4 +135,67 @@ void main() {
     expect(find.byIcon(Icons.schedule_rounded), findsOneWidget);
     expect(calls, contains('queueText'));
   });
+
+  testWidgets('الدفعة ١: محذوفة، معدّلة، رد، وقائمة الأوامر', (tester) async {
+    _phone(tester);
+    const peer = '22222222-2222-4222-8222-222222222222';
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final msgs = <Map<String, Object?>>[
+      {'id': '33333333-3333-4333-8333-333333333333', 'peer': peer, 'dir': 0, 'body': 'السؤال', 'ts': now, 'status': 1},
+      {'id': 'b', 'peer': peer, 'dir': 0, 'body': '', 'ts': now, 'status': 1, 'deleted': true},
+      {
+        'id': 'c', 'peer': peer, 'dir': 1, 'body': 'الجواب', 'ts': now, 'status': 3, 'edited': true,
+        'reply_to': '33333333-3333-4333-8333-333333333333', 'reply_found': true, 'reply_body': 'السؤال',
+        'reply_mine': false, 'reply_deleted': false,
+      },
+    ];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('app.rasil/chat'),
+      (call) async => switch (call.method) {
+        'messages' => msgs,
+        'contact' => {'peer': peer, 'phone': '+963944000001', 'name': 'رامي', 'unread': 0, 'verified': true, 'state': 1},
+        'markRead' => 0,
+        _ => null,
+      },
+    );
+    addTearDown(() => tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(const MethodChannel('app.rasil/chat'), null));
+    await tester.pumpWidget(const MaterialApp(home: ChatScreen(peer: peer, title: 'رامي')));
+    await tester.pumpAndSettle();
+    expect(find.text('تم حذف هذه الرسالة'), findsOneWidget);
+    expect(find.text('معدّلة'), findsOneWidget);
+    expect(find.text('السؤال'), findsNWidgets(2)); // الرسالة نفسها + اقتباس الرد
+    await tester.longPress(find.text('الجواب'));
+    await tester.pumpAndSettle();
+    expect(find.text('رد'), findsOneWidget);
+    expect(find.text('نسخ'), findsOneWidget);
+    expect(find.text('تعديل'), findsOneWidget);
+    await tester.tap(find.text('تعديل'));
+    await tester.pumpAndSettle();
+    expect(find.text('تعديل الرسالة'), findsOneWidget);
+  });
+
+  testWidgets('الدفعة ١: طلب مراسلة بيبيّن قبول/تجاهل/حظر بدل الكتابة', (tester) async {
+    _phone(tester);
+    const peer = '44444444-4444-4444-8444-444444444444';
+    final now = DateTime.now().millisecondsSinceEpoch;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('app.rasil/chat'),
+      (call) async => switch (call.method) {
+        'messages' => [
+            {'id': 'a', 'peer': peer, 'dir': 0, 'body': 'مرحبا', 'ts': now, 'status': 0},
+          ],
+        'contact' => {'peer': peer, 'phone': '+963944000002', 'name': 'غريب', 'unread': 1, 'verified': false, 'state': 0},
+        'markRead' => 0,
+        _ => null,
+      },
+    );
+    addTearDown(() => tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(const MethodChannel('app.rasil/chat'), null));
+    await tester.pumpWidget(const MaterialApp(home: ChatScreen(peer: peer)));
+    await tester.pumpAndSettle();
+    expect(find.text('قبول'), findsOneWidget);
+    expect(find.text('تجاهل'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+  });
 }

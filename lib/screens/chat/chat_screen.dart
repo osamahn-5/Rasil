@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../data/demo_data.dart' show Person;
 import '../../services/chat_store.dart';
@@ -23,28 +26,81 @@ class ChatScreen extends StatefulWidget {
   State<ChatScreen> createState() => _ChatScreenState();
 }
 
-class _ChatScreenState extends State<ChatScreen> {
+class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   final _input = TextEditingController();
+  final _focus = FocusNode();
   List<ChatMsg> _messages = const [];
   Contact? _contact;
   bool _sending = false;
 
+  /// الرسالة يلي عم نرد عليها / نعدّلها (وحدة بس بنفس الوقت).
+  ChatMsg? _reply;
+  ChatMsg? _editing;
+
+  // «عم يكتب»: منبعت مرة كل ٤ ثواني بالكتير وقت الكتابة، ومرة لما نوقف
+  DateTime? _typingSentAt;
+  bool _typingOn = false;
+
+  // متصل/آخر ظهور: منسأل وقت الفتح، وكل ٣٠ ثانية والمحادثة قدّامنا
+  Timer? _presenceTimer;
+
   @override
   void initState() {
     super.initState();
-    _input.addListener(() => setState(() {}));
+    _input.addListener(_onInput);
+    WidgetsBinding.instance.addObserver(this);
     Messenger.instance.openPeer = widget.peer;
     Messenger.instance.revision.addListener(_load);
     _load();
     Messenger.instance.markRead(widget.peer);
+    _presenceTimer = Timer.periodic(const Duration(seconds: 30), (_) => _askPresence());
   }
 
   @override
   void dispose() {
+    _stopTyping();
+    _presenceTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
     Messenger.instance.revision.removeListener(_load);
     if (Messenger.instance.openPeer == widget.peer) Messenger.instance.openPeer = null;
     _input.dispose();
+    _focus.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState s) {
+    if (s == AppLifecycleState.resumed) _askPresence();
+    if (s != AppLifecycleState.resumed) _stopTyping();
+  }
+
+  bool get _accepted => (_contact?.state ?? PeerState.ok) == PeerState.ok;
+
+  void _askPresence() {
+    if (!mounted || !_accepted || _contact == null) return;
+    Messenger.instance.askPresence(widget.peer);
+  }
+
+  void _onInput() {
+    setState(() {});
+    if (!_accepted || _editing != null) return;
+    if (_input.text.trim().isEmpty) {
+      _stopTyping();
+      return;
+    }
+    final now = DateTime.now();
+    if (_typingSentAt == null || now.difference(_typingSentAt!) > const Duration(seconds: 4)) {
+      _typingSentAt = now;
+      _typingOn = true;
+      Messenger.instance.sendTyping(widget.peer, true);
+    }
+  }
+
+  void _stopTyping() {
+    if (!_typingOn) return;
+    _typingOn = false;
+    _typingSentAt = null;
+    Messenger.instance.sendTyping(widget.peer, false);
   }
 
   int _loadSeq = 0;
@@ -56,10 +112,14 @@ class _ChatScreenState extends State<ChatScreen> {
       final c = await ChatStore.contact(widget.peer);
       // قراءة أحدث بلّشت بعدنا: نتيجتنا قديمة
       if (!mounted || seq != _loadSeq) return;
+      final firstContact = _contact == null && c != null;
       setState(() {
         _messages = msgs;
         _contact = c ?? _contact;
+        // الرسالة يلي عم نعدّلها انحذفت أو خلص وقتها
+        if (_editing != null && !msgs.any((m) => m.id == _editing!.id && m.editable)) _editing = null;
       });
+      if (firstContact) _askPresence();
     } catch (_) {}
   }
 
@@ -67,9 +127,23 @@ class _ChatScreenState extends State<ChatScreen> {
     final t = _input.text.trim();
     if (t.isEmpty || _sending) return;
     _sending = true;
+    final editing = _editing;
+    final reply = _reply;
     _input.clear();
+    _stopTyping();
+    setState(() {
+      _editing = null;
+      _reply = null;
+    });
     try {
-      await Messenger.instance.sendText(widget.peer, t);
+      if (editing != null) {
+        if (t != editing.text) {
+          final ok = await Messenger.instance.edit(widget.peer, editing.id, t);
+          if (!ok && mounted) showRasilSnack(context, 'انتهت مدة تعديل هذه الرسالة.');
+        }
+      } else {
+        await Messenger.instance.sendText(widget.peer, t, replyTo: reply?.id);
+      }
     } catch (_) {
       if (mounted) showRasilSnack(context, 'تعذّر حفظ الرسالة. حاول مجدداً.');
     } finally {
@@ -81,12 +155,167 @@ class _ChatScreenState extends State<ChatScreen> {
 
   String get _title => _contact?.title ?? widget.title ?? 'مستخدم رَسيل';
 
+  // ───────────── أوامر الرسالة (ضغطة مطوّلة) ─────────────
+
+  Future<void> _actions(ChatMsg m) async {
+    if (m.system) return;
+    final blocked = _contact?.state == PeerState.blocked;
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (ctx) {
+        Widget item(String key, String label, IconData icon, {Color? color}) => ListTile(
+              leading: Icon(icon, color: color ?? RasilPalette.navy),
+              title: Text(label,
+                  style: Theme.of(ctx).textTheme.titleMedium?.copyWith(color: color)),
+              onTap: () => Navigator.of(ctx).pop(key),
+            );
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (!m.deleted && !blocked && _accepted) item('reply', 'رد', Icons.reply_rounded),
+                if (!m.deleted) item('copy', 'نسخ', Icons.copy_rounded),
+                if (m.editable) item('edit', 'تعديل', Icons.edit_outlined),
+                item('delete', 'حذف', Icons.delete_outline_rounded, color: const Color(0xFFB3423A)),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    if (!mounted || choice == null) return;
+    switch (choice) {
+      case 'reply':
+        setState(() {
+          _editing = null;
+          _reply = m;
+        });
+        _focus.requestFocus();
+      case 'copy':
+        await Clipboard.setData(ClipboardData(text: m.text));
+        if (mounted) showRasilSnack(context, 'تم نسخ الرسالة');
+      case 'edit':
+        setState(() {
+          _reply = null;
+          _editing = m;
+        });
+        _input.text = m.text;
+        _input.selection = TextSelection.collapsed(offset: _input.text.length);
+        _focus.requestFocus();
+      case 'delete':
+        await _delete(m);
+    }
+  }
+
+  Future<void> _delete(ChatMsg m) async {
+    final forAll = m.editable;
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('حذف الرسالة؟'),
+        content: Text(forAll
+            ? 'يمكنك حذفها لديك فقط، أو لدى الجميع خلال ٢٤ ساعة من إرسالها.'
+            : 'سيتم حذف الرسالة من جهازك فقط.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('إلغاء')),
+          TextButton(onPressed: () => Navigator.of(ctx).pop('me'), child: const Text('حذف لدي')),
+          if (forAll)
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop('all'),
+              child: const Text('حذف لدى الجميع', style: TextStyle(color: Color(0xFFB3423A))),
+            ),
+        ],
+      ),
+    );
+    if (!mounted || choice == null) return;
+    if (_reply?.id == m.id || _editing?.id == m.id) {
+      setState(() {
+        _reply = null;
+        _editing = null;
+      });
+      _input.clear();
+    }
+    try {
+      if (choice == 'all') {
+        final ok = await Messenger.instance.deleteForAll(widget.peer, m.id);
+        if (!ok && mounted) showRasilSnack(context, 'انتهت مدة الحذف لدى الجميع.');
+      } else {
+        await Messenger.instance.deleteForMe(widget.peer, m.id);
+      }
+    } catch (_) {
+      if (mounted) showRasilSnack(context, 'تعذّر حذف الرسالة.');
+    }
+  }
+
+  // ───────────── الطلبات والحظر ─────────────
+
+  Future<void> _accept() async {
+    await Messenger.instance.accept(widget.peer);
+    await _load();
+    _askPresence();
+  }
+
+  Future<void> _block(bool on) async {
+    if (on) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('حظر $_title؟'),
+          content: const Text('لن تصلك رسائله، ولن يرى آخر ظهورك ولا أنك تكتب. لن يُبلَّغ بالحظر.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('إلغاء')),
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('حظر', style: TextStyle(color: Color(0xFFB3423A))),
+            ),
+          ],
+        ),
+      );
+      if (ok != true) return;
+    }
+    _stopTyping();
+    await Messenger.instance.setBlocked(widget.peer, on);
+    await _load();
+    if (mounted) showRasilSnack(context, on ? 'تم الحظر' : 'تم إلغاء الحظر');
+  }
+
+  Future<void> _ignore() async {
+    await Messenger.instance.ignore(widget.peer);
+    if (mounted) Navigator.of(context).maybePop();
+  }
+
+  // ───────────── العرض ─────────────
+
+  String _subtitle(String? phone) {
+    final typingUntil = Messenger.instance.typing.value[widget.peer];
+    if (_accepted && typingUntil != null && typingUntil.isAfter(DateTime.now())) return 'يكتب…';
+    final p = Messenger.instance.presence.value[widget.peer];
+    if (_accepted && p != null && !p.hidden) {
+      if (p.online) return 'متصل الآن';
+      if (p.seen != null) return 'آخر ظهور ${_seenLabel(p.seen!)}';
+    }
+    return (phone != null && phone != _title) ? phone : 'مشفّرة من طرف لطرف';
+  }
+
+  static String _seenLabel(DateTime t) {
+    final d = DateUtils.dateOnly(t);
+    final today = DateUtils.dateOnly(DateTime.now());
+    final diff = today.difference(d).inDays;
+    if (diff == 0) return 'اليوم ${hhmm(t)}';
+    if (diff == 1) return 'أمس ${hhmm(t)}';
+    return '${t.year}/${t.month}/${t.day}';
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     final hasText = _input.text.trim().isNotEmpty;
     final phone = _contact?.phone;
-    final subtitle = (phone != null && phone != _title) ? phone : 'مشفّرة من طرف لطرف';
+    final state = _contact?.state ?? PeerState.ok;
     // الأحدث تحت: منقلب القائمة (reverse) فبتبلّش من تحت لحالها
     final items = _buildItems();
     return RasilPage(
@@ -95,7 +324,7 @@ class _ChatScreenState extends State<ChatScreen> {
           // الرأس
           Container(
             margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-            padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+            padding: const EdgeInsets.fromLTRB(8, 8, 4, 8),
             decoration: BoxDecoration(
               color: Colors.white.withValues(alpha: 0.85),
               borderRadius: BorderRadius.circular(26),
@@ -125,19 +354,32 @@ class _ChatScreenState extends State<ChatScreen> {
                         Avatar(size: 42, letter: _letter(_title)),
                         const SizedBox(width: 10),
                         Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(_title,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: t.titleMedium),
-                              Text(subtitle,
-                                  maxLines: 1,
-                                  textDirection: phone == subtitle ? TextDirection.ltr : null,
-                                  style: t.bodySmall),
-                            ],
+                          child: AnimatedBuilder(
+                            animation: Listenable.merge(
+                                [Messenger.instance.typing, Messenger.instance.presence]),
+                            builder: (context, _) {
+                              final sub = _subtitle(phone);
+                              final live = sub == 'يكتب…' || sub == 'متصل الآن';
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(_title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: t.titleMedium),
+                                  Text(sub,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      textDirection: phone == sub ? TextDirection.ltr : null,
+                                      style: live
+                                          ? t.bodySmall?.copyWith(
+                                              color: const Color(0xFF2F7BFF),
+                                              fontWeight: FontWeight.w600)
+                                          : t.bodySmall),
+                                ],
+                              );
+                            },
                           ),
                         ),
                       ],
@@ -154,6 +396,18 @@ class _ChatScreenState extends State<ChatScreen> {
                   onPressed: () => _soon('المكالمات الصوتية قريباً'),
                   icon: const Icon(Icons.call_outlined, color: RasilPalette.navy),
                 ),
+                if (_contact != null)
+                  PopupMenuButton<String>(
+                    tooltip: 'المزيد',
+                    icon: const Icon(Icons.more_vert_rounded, color: RasilPalette.navy),
+                    onSelected: (v) => _block(v == 'block'),
+                    itemBuilder: (_) => [
+                      if (state == PeerState.blocked)
+                        const PopupMenuItem(value: 'unblock', child: Text('إلغاء الحظر'))
+                      else
+                        const PopupMenuItem(value: 'block', child: Text('حظر')),
+                    ],
+                  ),
               ],
             ),
           ),
@@ -166,80 +420,108 @@ class _ChatScreenState extends State<ChatScreen> {
               itemBuilder: (context, i) => items[items.length - 1 - i],
             ),
           ),
-          // شريط الكتابة
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.9),
-                      borderRadius: BorderRadius.circular(28),
-                      border: Border.all(color: RasilPalette.cardBorder),
-                      boxShadow: RasilPalette.softShadow,
-                    ),
-                    child: Row(
-                      children: [
-                        IconButton(
-                          tooltip: 'رموز تعبيرية',
-                          onPressed: () => _soon('الرموز التعبيرية قريباً'),
-                          icon: const Icon(Icons.sentiment_satisfied_alt_outlined,
-                              color: RasilPalette.navy),
-                        ),
-                        Expanded(
-                          child: TextField(
-                            controller: _input,
-                            minLines: 1,
-                            maxLines: 4,
-                            maxLength: 4000,
-                            textInputAction: TextInputAction.newline,
-                            style: t.bodyLarge,
-                            decoration: const InputDecoration(
-                              hintText: 'اكتب رسالة...',
-                              filled: false,
-                              counterText: '',
-                              border: InputBorder.none,
-                              enabledBorder: InputBorder.none,
-                              focusedBorder: InputBorder.none,
-                              contentPadding: EdgeInsets.symmetric(vertical: 12),
+          // تحت: طلب مراسلة، محظور، أو شريط الكتابة
+          if (state == PeerState.request)
+            _RequestBar(
+              onAccept: _accept,
+              onIgnore: _ignore,
+              onBlock: () => _block(true),
+            )
+          else if (state == PeerState.blocked)
+            _BlockedBar(onUnblock: () => _block(false))
+          else ...[
+            if (_reply != null || _editing != null)
+              _ComposeBanner(
+                editing: _editing != null,
+                text: (_editing ?? _reply)!.text,
+                title: _editing != null
+                    ? 'تعديل الرسالة'
+                    : (_reply!.mine ? 'رد على نفسك' : 'رد على $_title'),
+                onClose: () {
+                  if (_editing != null) _input.clear();
+                  setState(() {
+                    _reply = null;
+                    _editing = null;
+                  });
+                },
+              ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.9),
+                        borderRadius: BorderRadius.circular(28),
+                        border: Border.all(color: RasilPalette.cardBorder),
+                        boxShadow: RasilPalette.softShadow,
+                      ),
+                      child: Row(
+                        children: [
+                          IconButton(
+                            tooltip: 'رموز تعبيرية',
+                            onPressed: () => _soon('الرموز التعبيرية قريباً'),
+                            icon: const Icon(Icons.sentiment_satisfied_alt_outlined,
+                                color: RasilPalette.navy),
+                          ),
+                          Expanded(
+                            child: TextField(
+                              controller: _input,
+                              focusNode: _focus,
+                              minLines: 1,
+                              maxLines: 4,
+                              maxLength: 4000,
+                              textInputAction: TextInputAction.newline,
+                              style: t.bodyLarge,
+                              decoration: const InputDecoration(
+                                hintText: 'اكتب رسالة...',
+                                filled: false,
+                                counterText: '',
+                                border: InputBorder.none,
+                                enabledBorder: InputBorder.none,
+                                focusedBorder: InputBorder.none,
+                                contentPadding: EdgeInsets.symmetric(vertical: 12),
+                              ),
                             ),
                           ),
-                        ),
-                        IconButton(
-                          tooltip: 'إرفاق',
-                          onPressed: () => _soon('الإرفاق قريباً'),
-                          icon: const Icon(Icons.attach_file_rounded, color: RasilPalette.navy),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Container(
-                  width: 50,
-                  height: 50,
-                  decoration: const BoxDecoration(
-                    shape: BoxShape.circle,
-                    gradient: RasilPalette.blueGradient,
-                    boxShadow: RasilPalette.blueGlow,
-                  ),
-                  child: Material(
-                    type: MaterialType.transparency,
-                    child: InkWell(
-                      customBorder: const CircleBorder(),
-                      onTap: hasText ? _send : () => _soon('الرسائل الصوتية قريباً'),
-                      child: Icon(
-                        hasText ? Icons.send_rounded : Icons.mic_none_rounded,
-                        color: Colors.white,
-                        size: 24,
+                          IconButton(
+                            tooltip: 'إرفاق',
+                            onPressed: () => _soon('الإرفاق قريباً'),
+                            icon: const Icon(Icons.attach_file_rounded, color: RasilPalette.navy),
+                          ),
+                        ],
                       ),
                     ),
                   ),
-                ),
-              ],
+                  const SizedBox(width: 8),
+                  Container(
+                    width: 50,
+                    height: 50,
+                    decoration: const BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: RasilPalette.blueGradient,
+                      boxShadow: RasilPalette.blueGlow,
+                    ),
+                    child: Material(
+                      type: MaterialType.transparency,
+                      child: InkWell(
+                        customBorder: const CircleBorder(),
+                        onTap: hasText ? _send : () => _soon('الرسائل الصوتية قريباً'),
+                        child: Icon(
+                          hasText
+                              ? (_editing != null ? Icons.check_rounded : Icons.send_rounded)
+                              : Icons.mic_none_rounded,
+                          color: Colors.white,
+                          size: 24,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
+          ],
         ],
       ),
     );
@@ -257,7 +539,9 @@ class _ChatScreenState extends State<ChatScreen> {
         day = d;
         out.add(_Chip(text: dayLabel(d)));
       }
-      out.add(m.system ? _Chip(text: m.text, lock: true) : _Bubble(m: m));
+      out.add(m.system
+          ? _Chip(text: m.text, lock: true)
+          : _Bubble(m: m, peerTitle: _title, onLongPress: () => _actions(m)));
     }
     return out;
   }
@@ -322,9 +606,11 @@ class _Chip extends StatelessWidget {
 }
 
 class _Bubble extends StatelessWidget {
-  const _Bubble({required this.m});
+  const _Bubble({required this.m, required this.peerTitle, required this.onLongPress});
 
   final ChatMsg m;
+  final String peerTitle;
+  final VoidCallback onLongPress;
 
   @override
   Widget build(BuildContext context) {
@@ -334,43 +620,245 @@ class _Bubble extends StatelessWidget {
       color: m.mine ? Colors.white70 : RasilPalette.textSecondary,
       fontSize: 11,
     );
+    final reply = m.reply;
     return Align(
       alignment: m.mine ? AlignmentDirectional.centerStart : AlignmentDirectional.centerEnd,
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 10),
-        padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
-        constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.75),
-        decoration: BoxDecoration(
-          gradient: m.mine ? RasilPalette.sentGradient : null,
-          color: m.mine ? null : const Color(0xF2F1E6D6),
-          borderRadius: BorderRadiusDirectional.only(
-            topStart: const Radius.circular(20),
-            topEnd: const Radius.circular(20),
-            bottomStart: Radius.circular(m.mine ? 6 : 20),
-            bottomEnd: Radius.circular(m.mine ? 20 : 6),
+      child: GestureDetector(
+        onLongPress: () {
+          HapticFeedback.selectionClick();
+          onLongPress();
+        },
+        child: Container(
+          margin: const EdgeInsets.only(bottom: 10),
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
+          constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.75),
+          decoration: BoxDecoration(
+            gradient: m.mine ? RasilPalette.sentGradient : null,
+            color: m.mine ? null : const Color(0xF2F1E6D6),
+            borderRadius: BorderRadiusDirectional.only(
+              topStart: const Radius.circular(20),
+              topEnd: const Radius.circular(20),
+              bottomStart: Radius.circular(m.mine ? 6 : 20),
+              bottomEnd: Radius.circular(m.mine ? 20 : 6),
+            ),
+            boxShadow: const [
+              BoxShadow(color: Color(0x14000000), blurRadius: 8, offset: Offset(0, 2)),
+            ],
           ),
-          boxShadow: const [
-            BoxShadow(color: Color(0x14000000), blurRadius: 8, offset: Offset(0, 2)),
-          ],
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (reply != null && !m.deleted)
+                Container(
+                  margin: const EdgeInsets.only(bottom: 6),
+                  padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
+                  decoration: BoxDecoration(
+                    color: m.mine ? Colors.white.withValues(alpha: 0.14) : Colors.white.withValues(alpha: 0.6),
+                    borderRadius: BorderRadius.circular(12),
+                    border: BorderDirectional(
+                      start: BorderSide(
+                        color: m.mine ? const Color(0xFFF1C66E) : const Color(0xFF2F7BFF),
+                        width: 3,
+                      ),
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        reply.mine ? 'أنت' : peerTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: t.bodySmall?.copyWith(
+                          color: m.mine ? const Color(0xFFF1C66E) : const Color(0xFF2F7BFF),
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      Text(
+                        !reply.found
+                            ? 'رسالة غير متوفرة'
+                            : reply.deleted
+                                ? 'تم حذف هذه الرسالة'
+                                : reply.text,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: t.bodySmall?.copyWith(color: m.mine ? Colors.white70 : RasilPalette.navy),
+                      ),
+                    ],
+                  ),
+                ),
+              if (m.deleted)
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.block_rounded, size: 15, color: fg.withValues(alpha: 0.7)),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        m.mine ? 'حذفتَ هذه الرسالة' : 'تم حذف هذه الرسالة',
+                        style: t.bodyMedium?.copyWith(
+                          color: fg.withValues(alpha: 0.75),
+                          fontStyle: FontStyle.italic,
+                        ),
+                      ),
+                    ),
+                  ],
+                )
+              else
+                Text(m.text, style: t.bodyLarge?.copyWith(color: fg)),
+              const SizedBox(height: 2),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (m.edited && !m.deleted) ...[
+                    Text('معدّلة', style: meta),
+                    const SizedBox(width: 6),
+                  ],
+                  Text(hhmm(m.time), style: meta),
+                  if (m.mine && !m.deleted) ...[
+                    const SizedBox(width: 4),
+                    StatusTick(m.status, light: true),
+                  ],
+                ],
+              ),
+            ],
+          ),
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(m.text, style: t.bodyLarge?.copyWith(color: fg)),
-            const SizedBox(height: 2),
-            Row(
+      ),
+    );
+  }
+}
+
+/// فوق شريط الكتابة: «رد على…» أو «تعديل الرسالة»، مع زر إلغاء.
+class _ComposeBanner extends StatelessWidget {
+  const _ComposeBanner({
+    required this.editing,
+    required this.title,
+    required this.text,
+    required this.onClose,
+  });
+
+  final bool editing;
+  final String title;
+  final String text;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+      padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.92),
+        borderRadius: BorderRadius.circular(18),
+        border: const BorderDirectional(
+          start: BorderSide(color: Color(0xFF2F7BFF), width: 3),
+        ),
+        boxShadow: RasilPalette.softShadow,
+      ),
+      child: Row(
+        children: [
+          Icon(editing ? Icons.edit_outlined : Icons.reply_rounded, color: const Color(0xFF2F7BFF), size: 20),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(hhmm(m.time), style: meta),
-                if (m.mine) ...[
-                  const SizedBox(width: 4),
-                  StatusTick(m.status, light: true),
-                ],
+                Text(title,
+                    style: t.bodySmall?.copyWith(color: const Color(0xFF2F7BFF), fontWeight: FontWeight.w700)),
+                Text(text, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.bodyMedium),
               ],
             ),
-          ],
-        ),
+          ),
+          IconButton(
+            tooltip: 'إلغاء',
+            onPressed: onClose,
+            icon: const Icon(Icons.close_rounded, color: RasilPalette.navy, size: 20),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// تحت محادثة طلب مراسلة: قبول / تجاهل / حظر (متل تصميم الطلبات).
+class _RequestBar extends StatelessWidget {
+  const _RequestBar({required this.onAccept, required this.onIgnore, required this.onBlock});
+
+  final VoidCallback onAccept;
+  final VoidCallback onIgnore;
+  final VoidCallback onBlock;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.92),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: RasilPalette.cardBorder),
+        boxShadow: RasilPalette.softShadow,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            'هذا الشخص ليس في جهات اتصالك. لن يعرف أنك قرأت رسائله قبل أن تقبل.',
+            textAlign: TextAlign.center,
+            style: t.bodyMedium,
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: RasilButton(label: 'قبول', kind: RasilButtonKind.blue, height: 44, onPressed: onAccept),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: RasilButton(label: 'تجاهل', kind: RasilButtonKind.slate, height: 44, onPressed: onIgnore),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: RasilButton(label: 'حظر', kind: RasilButtonKind.danger, height: 44, onPressed: onBlock),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BlockedBar extends StatelessWidget {
+  const _BlockedBar({required this.onUnblock});
+
+  final VoidCallback onUnblock;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+      padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.92),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: RasilPalette.cardBorder),
+        boxShadow: RasilPalette.softShadow,
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.block_rounded, color: Color(0xFFB3423A)),
+          const SizedBox(width: 10),
+          Expanded(child: Text('لقد حظرت هذا الشخص.', style: t.bodyMedium)),
+          TextButton(onPressed: onUnblock, child: const Text('إلغاء الحظر')),
+        ],
       ),
     );
   }

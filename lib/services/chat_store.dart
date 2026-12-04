@@ -27,10 +27,14 @@ class ChatMsg {
     required this.text,
     required this.time,
     required this.status,
+    this.edited = false,
+    this.deleted = false,
+    this.reply,
   });
 
   factory ChatMsg.from(Map<Object?, Object?> m) {
     final dir = (m['dir'] as num?)?.toInt() ?? 0;
+    final replyTo = m['reply_to'] as String?;
     return ChatMsg(
       id: m['id'] as String,
       mine: dir == 1,
@@ -38,6 +42,17 @@ class ChatMsg {
       text: (m['body'] ?? '') as String,
       time: DateTime.fromMillisecondsSinceEpoch((m['ts'] as num?)?.toInt() ?? 0),
       status: _status((m['status'] as num?)?.toInt() ?? 0),
+      edited: m['edited'] == true,
+      deleted: m['deleted'] == true,
+      reply: replyTo == null
+          ? null
+          : ReplyRef(
+              id: replyTo,
+              found: m['reply_found'] == true,
+              text: (m['reply_body'] ?? '') as String,
+              mine: m['reply_mine'] == true,
+              deleted: m['reply_deleted'] == true,
+            ),
     );
   }
 
@@ -47,7 +62,45 @@ class ChatMsg {
   final String text;
   final DateTime time;
   final MsgStatus status;
+
+  /// انعدّلت بعد ما انبعتت.
+  final bool edited;
+
+  /// انحذفت عند الجميع (النص انمسح فعلياً).
+  final bool deleted;
+
+  /// الرسالة يلي عم يرد عليها (إذا في).
+  final ReplyRef? reply;
+
+  /// بعدها ضمن الـ ٢٤ ساعة للتعديل والحذف عند الجميع؟
+  bool get editable =>
+      mine &&
+      !deleted &&
+      status != MsgStatus.failed &&
+      DateTime.now().difference(time) < const Duration(hours: 24);
 }
+
+/// اقتباس الرد: الرسالة الأصلية (من عندي).
+class ReplyRef {
+  const ReplyRef({
+    required this.id,
+    required this.found,
+    required this.text,
+    required this.mine,
+    required this.deleted,
+  });
+
+  final String id;
+
+  /// الأصلية لسا موجودة عندي؟
+  final bool found;
+  final String text;
+  final bool mine;
+  final bool deleted;
+}
+
+/// حالة الشخص عندي.
+enum PeerState { request, ok, blocked }
 
 /// شخص منحكي معه (حسابه على رَسيل).
 class Contact {
@@ -57,6 +110,7 @@ class Contact {
     this.name,
     this.unread = 0,
     this.verified = false,
+    this.state = PeerState.ok,
   });
 
   factory Contact.from(Map<Object?, Object?> m) => Contact(
@@ -65,6 +119,11 @@ class Contact {
         name: m['name'] as String?,
         unread: (m['unread'] as num?)?.toInt() ?? 0,
         verified: m['verified'] == true,
+        state: switch ((m['state'] as num?)?.toInt() ?? 1) {
+          0 => PeerState.request,
+          2 => PeerState.blocked,
+          _ => PeerState.ok,
+        },
       );
 
   final String peer;
@@ -72,6 +131,7 @@ class Contact {
   final String? name;
   final int unread;
   final bool verified;
+  final PeerState state;
 
   /// الاسم يلي كتبه هو، وإلا رقمه.
   String get title {
@@ -89,6 +149,7 @@ class ChatSummary {
     this.time,
     this.lastMine = false,
     this.lastStatus = MsgStatus.pending,
+    this.lastDeleted = false,
   });
 
   factory ChatSummary.from(Map<Object?, Object?> m) {
@@ -100,6 +161,7 @@ class ChatSummary {
       time: ts > 0 ? DateTime.fromMillisecondsSinceEpoch(ts) : null,
       lastMine: dir == 1,
       lastStatus: _status((m['status'] as num?)?.toInt() ?? 0),
+      lastDeleted: m['deleted'] == true,
     );
   }
 
@@ -108,6 +170,13 @@ class ChatSummary {
   final DateTime? time;
   final bool lastMine;
   final MsgStatus lastStatus;
+  final bool lastDeleted;
+
+  /// نص آخر رسالة للعرض بالقائمة.
+  String get preview {
+    if (lastDeleted) return lastMine ? 'حذفتَ هذه الرسالة' : 'تم حذف هذه الرسالة';
+    return last ?? 'محادثة جديدة';
+  }
 }
 
 /// خطأ مفهوم للمستخدم (النص بالفصحى).
@@ -160,10 +229,37 @@ class ChatStore {
     return Contact.from(m);
   }
 
-  static Future<ChatMsg?> queueText(String peer, String text) async {
-    final m = await _call<Map<Object?, Object?>>('queueText', {'peer': peer, 'text': text});
+  static Future<ChatMsg?> queueText(String peer, String text, {String? replyTo}) async {
+    final m = await _call<Map<Object?, Object?>>(
+        'queueText', {'peer': peer, 'text': text, if (replyTo != null) 'replyTo': replyTo});
     return m == null ? null : ChatMsg.from(m);
   }
+
+  // ───── الدفعة ١ ─────
+
+  static Future<bool> editMessage(String peer, String id, String text) async =>
+      await _call<bool>('editMessage', {'peer': peer, 'id': id, 'text': text}) ?? false;
+
+  static Future<bool> deleteForAll(String peer, String id) async =>
+      await _call<bool>('deleteForAll', {'peer': peer, 'id': id}) ?? false;
+
+  static Future<bool> deleteForMe(String peer, String id) async =>
+      await _call<bool>('deleteForMe', {'peer': peer, 'id': id}) ?? false;
+
+  static Future<bool> accept(String peer) async => await _call<bool>('accept', {'peer': peer}) ?? false;
+
+  static Future<bool> setBlocked(String peer, bool blocked) async =>
+      await _call<bool>('setBlocked', {'peer': peer, 'blocked': blocked}) ?? false;
+
+  static Future<bool> ignore(String peer) async => await _call<bool>('ignore', {'peer': peer}) ?? false;
+
+  static Future<Map<Object?, Object?>?> peersToSync() => _call('peersToSync');
+
+  static Future<void> peersSynced() => _call<bool>('peersSynced');
+
+  static Future<String> seenPolicy() async => await _call<String>('seenPolicy') ?? 'contacts';
+
+  static Future<void> setSeenPolicy(String policy) => _call<bool>('setSeenPolicy', {'policy': policy});
 
   static Future<Map<Object?, Object?>?> nextOutgoing() => _call('nextOutgoing');
 

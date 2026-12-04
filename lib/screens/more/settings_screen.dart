@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
 import '../../data/session.dart';
+import '../../services/chat_store.dart';
+import '../../services/messenger.dart';
 import '../../theme/rasil_palette.dart';
 import '../../theme/rasil_widgets.dart';
 import '../../widgets/common.dart';
@@ -16,6 +18,84 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   bool _saver = false;
+
+  /// مين بيشوف «آخر ظهور» و«متصل» (الدفعة ١). متل واتساب: يلي بيخبّي تبعو ما بيشوف تبع غيرو.
+  Future<void> _privacy() async {
+    final current = Messenger.instance.seenPolicy.value;
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (ctx) {
+        Widget opt(String v, String label) => ListTile(
+              title: Text(label),
+              trailing: v == current ? const Icon(Icons.check_rounded, color: RasilPalette.navy) : null,
+              onTap: () => Navigator.of(ctx).pop(v),
+            );
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 18, 20, 6),
+                child: Text(
+                  'من يرى آخر ظهوري وأنني متصل؟ إذا أخفيته، لن ترى آخر ظهور الآخرين أيضاً.',
+                  style: Theme.of(ctx).textTheme.bodyMedium,
+                ),
+              ),
+              opt('all', 'الجميع'),
+              opt('contacts', 'جهات اتصالي'),
+              opt('nobody', 'لا أحد'),
+              const SizedBox(height: 8),
+            ],
+          ),
+        );
+      },
+    );
+    if (choice == null || choice == current) return;
+    try {
+      await Messenger.instance.setSeenPolicy(choice);
+      if (mounted) showRasilSnack(context, 'تم الحفظ');
+    } catch (_) {
+      if (mounted) showRasilSnack(context, 'تعذّر الحفظ. حاول مجدداً.');
+    }
+  }
+
+  /// المحظورين: الضغط على واحد بيلغي حظره.
+  Future<void> _blocked() async {
+    final all = await ChatStore.chats();
+    final list = all.where((c) => c.contact.state == PeerState.blocked).toList();
+    if (!mounted) return;
+    if (list.isEmpty) {
+      showRasilSnack(context, 'لا يوجد مستخدمون محظورون');
+      return;
+    }
+    final peer = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 18, 20, 6),
+              child: Text('اضغط على مستخدم لإلغاء حظره', style: Theme.of(ctx).textTheme.bodyMedium),
+            ),
+            for (final c in list)
+              ListTile(
+                leading: const Icon(Icons.block_rounded, color: Color(0xFFB3423A)),
+                title: Text(c.contact.title),
+                onTap: () => Navigator.of(ctx).pop(c.contact.peer),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (peer == null) return;
+    await Messenger.instance.setBlocked(peer, false);
+    if (mounted) showRasilSnack(context, 'تم إلغاء الحظر');
+  }
 
   Future<void> _logout() async {
     final ok = await showDialog<bool>(
@@ -98,15 +178,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 SettingRow(
                   icon: Icons.shield_outlined,
-                  title: 'الخصوصية والأمان',
+                  title: 'آخر ظهور',
                   chevron: true,
-                  onTap: () => soon('الخصوصية والأمان قريباً'),
+                  onTap: _privacy,
                 ),
                 SettingRow(
                   icon: Icons.block_rounded,
                   title: 'المستخدمون المحظورون',
                   chevron: true,
-                  onTap: () => soon('لا يوجد مستخدمون محظورون'),
+                  onTap: _blocked,
                 ),
                 SettingRow(
                   icon: Icons.data_saver_off_outlined,

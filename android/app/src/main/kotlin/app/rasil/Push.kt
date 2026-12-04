@@ -177,6 +177,7 @@ object Push {
 
         // ١. الاستلام
         val newFrom = LinkedHashSet<String>()
+        val touched = LinkedHashSet<String>()
         var ack = listOf<String>()
         var rounds = 0
         while (rounds++ < MAX_ROUNDS) {
@@ -202,6 +203,8 @@ object Push {
                     // ما قدرنا نفكها: منتركها بالصندوق، والتطبيق لما ينفتح بيصلّح الجلسة
                     "bad" -> continue
                     "text" -> newFrom.add(from)
+                    // انحذفت أو انعدّلت: منحدّث إشعاره (بلا صوت)
+                    "delete", "edit" -> touched.add(from)
                 }
                 got.add(mid)
             }
@@ -254,9 +257,12 @@ object Push {
             }
         }
 
-        if (newFrom.isEmpty()) return
+        if (newFrom.isEmpty() && touched.isEmpty()) return
         onChanged?.invoke()
-        if (!visible) for (peer in newFrom) show(ctx, peer)
+        if (!visible) {
+            for (peer in newFrom) show(ctx, peer, alert = true)
+            for (peer in touched) if (peer !in newFrom) show(ctx, peer, alert = false)
+        }
     }
 
     /** المستخدم قرأ المحادثة: منشيل إشعارها. */
@@ -286,7 +292,7 @@ object Push {
      * إشعار متل واتساب: اسم المرسل، ونص آخر الرسائل يلي ما انقرت (لحد ٦ سطور).
      * عالشاشة المقفولة بيبيّن «رسالة جديدة» بس (بدون النص)، حسب إعدادات الموبايل.
      */
-    private fun show(ctx: Context, peer: String) {
+    private fun show(ctx: Context, peer: String, alert: Boolean) {
         if (Build.VERSION.SDK_INT >= 33 &&
             ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return
@@ -300,10 +306,17 @@ object Push {
         } catch (e: Exception) {
             emptyList<String>() to 0
         }
-        if (lines.isEmpty() || total <= 0) return
+        if (lines.isEmpty() || total <= 0) {
+            cancel(ctx, peer) // ما ضل شي جديد (انحذف): منشيل الإشعار
+            return
+        }
+        // محظور أو طلب مراسلة متجاهل: ما في إشعار. طلب جديد: عنوانه بيقول إنو طلب
+        val state = (c?.get("state") as? Int) ?: Chat.STATE_OK
+        if (state == Chat.STATE_BLOCKED) return
         val title = (c?.get("name") as? String)?.takeIf { it.isNotBlank() }
             ?: (c?.get("phone") as? String)
             ?: "رَسيل"
+        val shownTitle = if (state == Chat.STATE_REQUEST) "طلب مراسلة: $title" else title
         val clean = lines.map { it.replace('\n', ' ').take(300) }
 
         val open = Intent(ctx, MainActivity::class.java)
@@ -327,8 +340,9 @@ object Push {
         val b = builder(ctx)
             .setSmallIcon(R.drawable.ic_stat_rasil)
             .setColor(0xFF2F7BFF.toInt())
-            .setContentTitle(title)
+            .setContentTitle(shownTitle)
             .setContentText(clean.last())
+            .setOnlyAlertOnce(!alert)
             .setNumber(total)
             .setAutoCancel(true)
             .setContentIntent(pi)
@@ -338,7 +352,7 @@ object Push {
             .setWhen(System.currentTimeMillis())
             .setShowWhen(true)
         if (clean.size > 1 || total > 1) {
-            val style = android.app.Notification.InboxStyle().setBigContentTitle(title)
+            val style = android.app.Notification.InboxStyle().setBigContentTitle(shownTitle)
             for (line in clean) style.addLine(line)
             if (total > clean.size) style.setSummaryText(countText(total))
             b.setStyle(style)

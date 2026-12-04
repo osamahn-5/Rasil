@@ -81,10 +81,18 @@ async function accessToken(env) {
 }
 
 /**
+ * «تنبيه مكالمة» فاضي (الدفعة ٣): بيصحّي الموبايل ليجيب المكالمة المشفّرة من صندوقه.
+ * مدته ٤٠ ثانية بس (مكالمة قديمة ما إلها معنى).
+ */
+export async function sendCallWake(env, fcmToken) {
+  return sendWake(env, fcmToken, { t: 'c' }, '40s', 'call');
+}
+
+/**
  * بيبعت «تنبيه فاضي» لموبايل.
  * بيرجّع: 'ok' أو 'gone' (الرمز ما عاد صالح: التطبيق انمسح) أو 'off' أو 'retry'.
  */
-export async function sendWake(env, fcmToken) {
+export async function sendWake(env, fcmToken, data = { t: 'm' }, ttl = '86400s', collapse = 'rasil') {
   if (!env.FCM_SERVICE_ACCOUNT) return 'off';
   let t;
   try {
@@ -101,11 +109,11 @@ export async function sendWake(env, fcmToken) {
         message: {
           token: fcmToken,
           // فاضي عن قصد: ولا نص ولا اسم ولا رقم
-          data: { t: 'm' },
+          data,
           android: {
             priority: 'HIGH', // بيصحّي الموبايل حتى لو مقفول
-            ttl: '86400s', // إذا الموبايل طافي، التنبيه بيستنّى يوم
-            collapse_key: 'rasil', // إذا تجمّعوا، بيوصل واحد بس
+            ttl, // إذا الموبايل طافي، التنبيه بيستنّى (يوم للرسائل، ٤٠ ثانية للمكالمات)
+            collapse_key: collapse, // إذا تجمّعوا، بيوصل واحد بس
           },
         },
       }),

@@ -3,12 +3,16 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'data/session.dart';
 import 'screens/auth/splash_screen.dart';
+import 'screens/call/call_screen.dart';
 import 'screens/home/home_shell.dart';
+import 'services/calls.dart';
 import 'theme/rasil_theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await AppSession.load();
+  // الدفعة ٣: شاشة المكالمة بتنفتح من أي مكان
+  CallService.instance.screenBuilder = () => const CallScreen();
   runApp(const RasilApp());
 }
 
@@ -18,6 +22,7 @@ class RasilApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorKey: rasilNavigatorKey,
       title: 'رسيل',
       debugShowCheckedModeBanner: false,
       locale: const Locale('ar'),

@@ -13,12 +13,13 @@ export { Mailbox } from './mailbox.js';
 import { accountCreate } from './account.js';
 import { inboxPull } from './inbox.js';
 import { media } from './media.js';
+import { turnCredentials } from './turn.js';
 import { pushReady } from './push.js';
 import { keysBundle } from './keys.js';
 import { openSocket } from './socket.js';
 import { cleanup, registerStart, registerVerify, setupWebhook, telegramWebhook } from './register.js';
 
-const VERSION = '0.8.0';
+const VERSION = '0.9.0';
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -72,6 +73,7 @@ export default {
           bot: !!env.TELEGRAM_BOT_TOKEN,
           push: pushReady(env),
           media: !!env.MEDIA,
+          turn: !!(env.TURN_KEY_ID && env.TURN_KEY_TOKEN),
           time: new Date().toISOString(),
         },
         db && mailbox ? 200 : 503,
@@ -88,6 +90,10 @@ export default {
           headers: { 'content-type': 'application/json' },
         });
       }
+    }
+
+    if (request.method === 'GET' && url.pathname === '/v1/turn') {
+      return turnCredentials(request, env);
     }
 
     if (request.method === 'GET' && url.pathname === '/v1/ws') {

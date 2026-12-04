@@ -42,7 +42,9 @@
     // سحب الرسائل بعد الإشعار: ٣٠ بالدقيقة لكل حساب
     { "name": "INBOX_LIMIT", "namespace_id": "1306", "simple": { "limit": 30, "period": 60 } },
     // الدفعة ٢: رفع/تنزيل/مسح ملفات: ٦٠ بالدقيقة لكل حساب
-    { "name": "MEDIA_LIMIT", "namespace_id": "1307", "simple": { "limit": 60, "period": 60 } }
+    { "name": "MEDIA_LIMIT", "namespace_id": "1307", "simple": { "limit": 60, "period": 60 } },
+    // الدفعة ٣: إشارات المكالمات وبيانات TURN: ٦٠ بالدقيقة لكل حساب
+    { "name": "CALL_LIMIT", "namespace_id": "1308", "simple": { "limit": 60, "period": 60 } }
   ],
 
   // الدفعة ٢: الملفات المشفّرة (بتنمسح بعد التنزيل، أو لحالها بعد ٣٠ يوم)
@@ -53,4 +55,5 @@
   // الأسرار (بـ Cloudflare Secrets، مو هون):
   //   TELEGRAM_BOT_TOKEN      (من لوحة كلاود فلير)
   //   FCM_SERVICE_ACCOUNT     (بينتقل لحاله من GitHub Secrets وقت الرفع)
+  //   TURN_KEY_ID, TURN_KEY_TOKEN (الدفعة ٣، كمان من GitHub Secrets)
 }

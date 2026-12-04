@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../data/demo_data.dart' show Person;
+import '../../services/calls.dart';
 import '../../services/chat_store.dart';
 import '../../services/media_service.dart';
 import '../../services/messenger.dart';
@@ -195,6 +196,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 if (!m.deleted && !blocked && _accepted) item('reply', 'رد', Icons.reply_rounded),
                 if (!m.deleted && m.text.isNotEmpty) item('copy', 'نسخ', Icons.copy_rounded),
                 if (m.textEditable) item('edit', 'تعديل', Icons.edit_outlined),
+                if (!m.deleted &&
+                    m.media != null &&
+                    m.media!.state == MediaState.ready &&
+                    m.media!.kind != MediaKind.voice)
+                  item('save', 'حفظ في المعرض', Icons.download_rounded),
                 item('delete', 'حذف', Icons.delete_outline_rounded, color: const Color(0xFFB3423A)),
               ],
             ),
@@ -223,6 +229,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         _focus.requestFocus();
       case 'delete':
         await _delete(m);
+      case 'save':
+        {
+          final r = await MediaService.instance.saveToGallery(m.id, video: m.media!.kind == MediaKind.video);
+          if (!mounted) return;
+          showRasilSnack(context, switch (r) {
+            'ok' => 'تم الحفظ في المعرض',
+            'permission' => 'اسمح لرَسيل بحفظ الملفات، ثم أعد المحاولة.',
+            _ => 'تعذّر الحفظ.',
+          });
+        }
     }
   }
 
@@ -267,6 +283,20 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     } catch (_) {
       if (mounted) showRasilSnack(context, 'تعذّر حذف الرسالة.');
     }
+  }
+
+  // ───────────── الدفعة ٣: المكالمات ─────────────
+
+  void _call(bool video) {
+    if (!_accepted) {
+      _soon('اقبل طلب المراسلة أولاً');
+      return;
+    }
+    if (_contact?.state == PeerState.blocked) {
+      _soon('ألغِ الحظر أولاً');
+      return;
+    }
+    CallService.instance.start(widget.peer, _title, video: video);
   }
 
   // ───────────── الدفعة ٢: الوسائط ─────────────
@@ -340,14 +370,22 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       _recCancel = false;
       _recStart = DateTime.now();
     });
+    // الطرف التاني بيشوف «يسجّل رسالة صوتية…» (كل ٤ ثواني تذكير صغير)
+    var lastHint = DateTime.fromMillisecondsSinceEpoch(0);
     _recTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
-      if (mounted) setState(() {});
+      if (!mounted) return;
+      setState(() {});
+      if (_accepted && DateTime.now().difference(lastHint) > const Duration(seconds: 4)) {
+        lastHint = DateTime.now();
+        Messenger.instance.sendTyping(widget.peer, true, voice: true);
+      }
     });
   }
 
   Future<void> _recordEnd() async {
     if (!_recording) return;
     _recTimer?.cancel();
+    if (_accepted) Messenger.instance.sendTyping(widget.peer, false);
     final cancel = _recCancel;
     setState(() => _recording = false);
     final p = await MediaService.instance.recordStop(cancel: cancel);
@@ -410,7 +448,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   String _subtitle(String? phone) {
     final typingUntil = Messenger.instance.typing.value[widget.peer];
-    if (_accepted && typingUntil != null && typingUntil.isAfter(DateTime.now())) return 'يكتب…';
+    if (_accepted && typingUntil != null && typingUntil.isAfter(DateTime.now())) {
+      return Messenger.instance.typingVoice.contains(widget.peer) ? 'يسجّل رسالة صوتية…' : 'يكتب…';
+    }
     final p = Messenger.instance.presence.value[widget.peer];
     if (_accepted && p != null && !p.hidden) {
       if (p.online) return 'متصل الآن';
@@ -477,7 +517,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                 [Messenger.instance.typing, Messenger.instance.presence]),
                             builder: (context, _) {
                               final sub = _subtitle(phone);
-                              final live = sub == 'يكتب…' || sub == 'متصل الآن';
+                              final live = sub == 'يكتب…' || sub == 'متصل الآن' || sub == 'يسجّل رسالة صوتية…';
                               return Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 mainAxisSize: MainAxisSize.min,
@@ -506,12 +546,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 ),
                 IconButton(
                   tooltip: 'فيديو',
-                  onPressed: () => _soon('مكالمات الفيديو قريباً'),
+                  onPressed: () => _call(true),
                   icon: const Icon(Icons.videocam_outlined, color: RasilPalette.navy),
                 ),
                 IconButton(
                   tooltip: 'اتصال',
-                  onPressed: () => _soon('المكالمات الصوتية قريباً'),
+                  onPressed: () => _call(false),
                   icon: const Icon(Icons.call_outlined, color: RasilPalette.navy),
                 ),
                 if (_contact != null)
@@ -1048,7 +1088,7 @@ class _RecordingLabel extends StatelessWidget {
           const SizedBox(width: 12),
           Expanded(
             child: Text(
-              cancel ? 'اترك للإلغاء' : 'اسحب جانباً للإلغاء',
+              cancel ? 'اترك للإلغاء' : 'جارٍ تسجيل صوت… اسحب جانباً للإلغاء',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: t.bodySmall,

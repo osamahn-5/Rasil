@@ -1271,6 +1271,80 @@ object Chat {
         return out
     }
 
+    // ───────────── الدفعة ٣: إشارات المكالمات (مشفّرة من طرف لطرف) ─────────────
+
+    /**
+     * بيشفّر إشارة مكالمة (عرض/جواب/إنهاء) بنفس جلسة سيغنال مع الشخص. ما بتنحفظ
+     * ولا بتدخل الدور: بتمرق مباشرة عبر الاتصال. السيرفر ما بيشوف شي منها
+     * (ولا حتى عناوين الشبكة)، فما بيقدر يتنصّت أو يتدخّل بالمكالمة.
+     */
+    @Synchronized
+    fun seal(ctx: Context, peer: String, json: String): String? {
+        val d = db(ctx)
+        if (!uuidRe.matches(peer)) return null
+        if (stateOf(d, peer) != STATE_OK) return null
+        val store = VaultStore(d)
+        if (!store.containsSession(addr(peer))) return null
+        return tx(d) {
+            val cipher = SessionCipher(store, addr(me(d)), addr(peer))
+            val m = cipher.encrypt(pad(json.toByteArray(Charsets.UTF_8)))
+            val type = if (m.type == CiphertextMessage.PREKEY_TYPE) TYPE_PREKEY else TYPE_NORMAL
+            val ser = m.serialize()
+            val out = ByteArray(ser.size + 1)
+            out[0] = type.toByte()
+            System.arraycopy(ser, 0, out, 1, ser.size)
+            b64(out)
+        }
+    }
+
+    /** بيفك إشارة مكالمة. null إذا ما انفكت، أو من حدا مش من جهات اتصالي. */
+    @Synchronized
+    fun openSealed(ctx: Context, from: String, body: String): String? {
+        val d = db(ctx)
+        if (!uuidRe.matches(from)) return null
+        if (stateOf(d, from) != STATE_OK) return null
+        val raw = try {
+            b64d(body)
+        } catch (_: Exception) {
+            return null
+        }
+        if (raw.size < 2) return null
+        val ct = raw.copyOfRange(1, raw.size)
+        d.beginTransaction()
+        try {
+            val store = VaultStore(d)
+            val cipher = SessionCipher(store, addr(me(d)), addr(from))
+            val plain = try {
+                when (raw[0].toInt()) {
+                    TYPE_PREKEY -> cipher.decrypt(PreKeySignalMessage(ct))
+                    TYPE_NORMAL -> cipher.decrypt(SignalMessage(ct))
+                    else -> return null
+                }
+            } catch (_: Exception) {
+                return null
+            }
+            d.setTransactionSuccessful()
+            return String(unpad(plain), Charsets.UTF_8)
+        } finally {
+            d.endTransaction()
+        }
+    }
+
+    /** سطر بالمحادثة عن مكالمة («مكالمة صوتية · ٢:٣١» / «مكالمة فائتة»). */
+    @Synchronized
+    fun addCallLog(ctx: Context, peer: String, text: String) {
+        val d = db(ctx)
+        if (stateOf(d, peer) == null) return
+        tx(d) { addSystem(d, peer, text.take(80)) }
+    }
+
+    /** اسم الشخص للعرض (إشعار المكالمة). */
+    @Synchronized
+    fun titleOf(ctx: Context, peer: String): String {
+        val c = contactIn(db(ctx), peer) ?: return "رَسيل"
+        return (c["name"] as? String)?.takeIf { it.isNotBlank() } ?: (c["phone"] as? String) ?: "مستخدم رَسيل"
+    }
+
     /** كم شي ناطر ينبعت (للفحص). */
     @Synchronized
     fun pendingCount(ctx: Context): Int =

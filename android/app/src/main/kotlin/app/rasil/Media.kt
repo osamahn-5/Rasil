@@ -323,6 +323,88 @@ object Media {
         playFile = null
     }
 
+    // ───────────── الدفعة ٢: حفظ بالمعرض ─────────────
+
+    /**
+     * بيحفظ نسخة غير مشفّرة بمعرض الموبايل (Pictures/Rasil أو Movies/Rasil).
+     * هي نسخة لبرّا التطبيق: المستخدم طلبها بإيده.
+     */
+    fun saveToGallery(ctx: Context, plain: File, video: Boolean): Boolean {
+        try {
+            val name = "Rasil_" + System.currentTimeMillis() + if (video) ".mp4" else ".jpg"
+            val mime = if (video) "video/mp4" else "image/jpeg"
+            if (Build.VERSION.SDK_INT >= 29) {
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
+                    put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime)
+                    put(
+                        android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
+                        if (video) "Movies/Rasil" else "Pictures/Rasil",
+                    )
+                    put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val collection = if (video) {
+                    android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                } else {
+                    android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                }
+                val uri = ctx.contentResolver.insert(collection, values) ?: return false
+                ctx.contentResolver.openOutputStream(uri)?.use { os -> plain.inputStream().use { it.copyTo(os) } }
+                values.clear()
+                values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+                ctx.contentResolver.update(uri, values, null, null)
+            } else {
+                @Suppress("DEPRECATION")
+                val base = android.os.Environment.getExternalStoragePublicDirectory(
+                    if (video) android.os.Environment.DIRECTORY_MOVIES else android.os.Environment.DIRECTORY_PICTURES,
+                )
+                val dir = File(base, "Rasil").apply { mkdirs() }
+                val out = File(dir, name)
+                plain.inputStream().use { input -> out.outputStream().use { input.copyTo(it) } }
+                android.media.MediaScannerConnection.scanFile(ctx, arrayOf(out.absolutePath), arrayOf(mime), null)
+            }
+            return true
+        } catch (e: Exception) {
+            return false
+        } finally {
+            plain.delete()
+        }
+    }
+
+    // ───────────── الدفعة ٣: رنين المكالمة والتطبيق مفتوح ─────────────
+
+    private var ringtone: android.media.Ringtone? = null
+
+    fun ring(ctx: Context, on: Boolean) {
+        try {
+            ringtone?.stop()
+        } catch (_: Exception) {
+        }
+        ringtone = null
+        val vib = ctx.getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator
+        if (!on) {
+            vib?.cancel()
+            return
+        }
+        try {
+            val uri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE)
+            ringtone = android.media.RingtoneManager.getRingtone(ctx, uri)?.also {
+                if (Build.VERSION.SDK_INT >= 28) it.isLooping = true
+                it.play()
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                vib?.vibrate(android.os.VibrationEffect.createWaveform(longArrayOf(0, 800, 800), 0))
+            } else {
+                @Suppress("DEPRECATION")
+                vib?.vibrate(longArrayOf(0, 800, 800), 0)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     fun playState(): Map<String, Any?> {
         val p = player ?: return mapOf("id" to null)
         return try {

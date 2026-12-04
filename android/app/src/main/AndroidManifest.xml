@@ -5,6 +5,20 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- الدفعة ٢: الرسائل الصوتية (بيسأل المستخدم أول مرة بس) -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- الدفعة ٢: حفظ الصور بالمعرض على أندرويد ٩ وأقدم بس -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+    <!-- الدفعة ٣: المكالمات -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <application
         android:label="رسيل"
         android:name=".RasilApp"
@@ -31,6 +45,10 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- الدفعة ٣: زر «رفض» بإشعار المكالمة -->
+        <receiver
+            android:name=".CallDeclineReceiver"
+            android:exported="false" />
         <!-- الدفعة ٢: عرض الفيديو -->
         <activity
             android:name=".VideoActivity"

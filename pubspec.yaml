@@ -12,6 +12,8 @@ dependencies:
     sdk: flutter
   flutter_localizations:
     sdk: flutter
+  # الدفعة ٣: المكالمات الصوتية والفيديو (WebRTC، تشفير DTLS-SRTP بين الموبايلين)
+  flutter_webrtc: ^1.7.0
 
 dev_dependencies:
   flutter_test:

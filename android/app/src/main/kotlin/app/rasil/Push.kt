@@ -121,9 +121,9 @@ object Push {
 
     // ───────────── بعد التنبيه: سحب الرسائل وفكّها ─────────────
 
-    private class Pulled(val msgs: List<JSONObject>, val more: Boolean, val sent: List<JSONObject>)
+    private class Pulled(val msgs: List<JSONObject>, val more: Boolean, val sent: List<JSONObject>, val ring: JSONObject?)
 
-    private fun post(id: String, secret: String, ack: List<String>, send: JSONObject?): Pulled? {
+    private fun post(id: String, secret: String, ack: List<String>, send: JSONObject?, call: JSONObject? = null): Pulled? {
         val conn = URL("$SERVER/v1/inbox").openConnection() as HttpURLConnection
         try {
             conn.requestMethod = "POST"
@@ -135,6 +135,7 @@ object Push {
             conn.setRequestProperty("content-type", "application/json")
             val req = JSONObject().put("ack", JSONArray(ack))
             if (send != null) req.put("send", JSONArray().put(send))
+            if (call != null) req.put("call", JSONArray().put(call))
             conn.outputStream.use { it.write(req.toString().toByteArray(Charsets.UTF_8)) }
             if (conn.responseCode != 200) return null
             val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
@@ -143,7 +144,7 @@ object Push {
                 val arr = j.optJSONArray(k) ?: return emptyList()
                 return (0 until arr.length()).map { arr.getJSONObject(it) }
             }
-            return Pulled(list("msgs"), j.optBoolean("more"), list("sent"))
+            return Pulled(list("msgs"), j.optBoolean("more"), list("sent"), j.optJSONObject("ring"))
         } finally {
             conn.disconnect()
         }
@@ -262,6 +263,151 @@ object Push {
         if (!visible) {
             for (peer in newFrom) show(ctx, peer, alert = true)
             for (peer in touched) if (peer !in newFrom) show(ctx, peer, alert = false)
+        }
+    }
+
+    // ───────────── الدفعة ٣: مكالمة واردة والتطبيق مسكّر ─────────────
+
+    private const val CALL_CHANNEL = "calls"
+    private const val CALL_NOTIFY_ID = 7_000_001
+    private const val RING_MS = 45_000L
+
+    /** آخر عرض مكالمة واصل بالخلفية (فلاتر بتاخده لما تفتح). */
+    @Volatile
+    private var pendingCall: Pair<String, Long>? = null
+
+    fun takePendingCall(): String? {
+        val p = pendingCall ?: return null
+        pendingCall = null
+        return if (System.currentTimeMillis() - p.second < RING_MS) p.first else null
+    }
+
+    private fun createCallChannel(ctx: Context) {
+        if (Build.VERSION.SDK_INT < 26) return
+        val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
+        if (nm.getNotificationChannel(CALL_CHANNEL) != null) return
+        val ch = NotificationChannel(CALL_CHANNEL, "المكالمات", NotificationManager.IMPORTANCE_HIGH)
+        ch.description = "رنين المكالمات الواردة"
+        ch.setSound(
+            android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE),
+            android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build(),
+        )
+        ch.enableVibration(true)
+        ch.vibrationPattern = longArrayOf(0, 800, 800, 800, 800)
+        nm.createNotificationChannel(ch)
+    }
+
+    /**
+     * تنبيه مكالمة وصل (FCM {t:'c'}): منجيب الرنّة المشفّرة من الصندوق، منفكّها،
+     * ومنعرض إشعار مكالمة بشاشة كاملة (رد / رفض).
+     */
+    @Synchronized
+    fun incomingCall(ctx: Context) {
+        if (visible && onChanged != null) {
+            // التطبيق مفتوح: الاتصال الدايم بيجيب الرنّة لحاله
+            onChanged?.invoke()
+            return
+        }
+        val creds = try {
+            Vault.credentials(ctx)
+        } catch (e: Exception) {
+            null
+        } ?: return
+        val id = creds["account_id"] ?: return
+        val secret = creds["auth_secret"] ?: return
+        val r = try {
+            post(id, secret, emptyList(), null)
+        } catch (e: Exception) {
+            null
+        } ?: return
+        val ring = r.ring ?: return
+        val from = ring.optString("from")
+        val plain = Chat.openSealed(ctx, from, ring.optString("body")) ?: return
+        val sig = try {
+            JSONObject(plain)
+        } catch (_: Exception) {
+            return
+        }
+        if (sig.optString("k") != "offer") return
+        // منحفظه لفلاتر (من وين إجا + الإشارة)
+        pendingCall = JSONObject().put("from", from).put("sig", sig).toString() to System.currentTimeMillis()
+        showCall(ctx, from, sig.optBoolean("video"), sig.optString("cid"))
+    }
+
+    private fun showCall(ctx: Context, from: String, video: Boolean, cid: String) {
+        createCallChannel(ctx)
+        val name = try {
+            Chat.titleOf(ctx, from)
+        } catch (_: Exception) {
+            "رَسيل"
+        }
+        fun open(action: String, code: Int) = PendingIntent.getActivity(
+            ctx,
+            code,
+            Intent(ctx, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra("call", action),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val decline = PendingIntent.getBroadcast(
+            ctx,
+            73,
+            Intent(ctx, CallDeclineReceiver::class.java).putExtra("from", from).putExtra("cid", cid),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        @Suppress("DEPRECATION")
+        val b = if (Build.VERSION.SDK_INT >= 26) {
+            android.app.Notification.Builder(ctx, CALL_CHANNEL)
+        } else {
+            android.app.Notification.Builder(ctx).setPriority(android.app.Notification.PRIORITY_MAX)
+        }
+        b.setSmallIcon(R.drawable.ic_stat_rasil)
+            .setColor(0xFF2F7BFF.toInt())
+            .setContentTitle(name)
+            .setContentText(if (video) "مكالمة فيديو واردة…" else "مكالمة صوتية واردة…")
+            .setCategory(android.app.Notification.CATEGORY_CALL)
+            .setOngoing(true)
+            .setAutoCancel(true)
+            .setContentIntent(open("open", 71))
+            .setFullScreenIntent(open("open", 72), true)
+            .addAction(android.app.Notification.Action.Builder(null, "رفض", decline).build())
+            .addAction(android.app.Notification.Action.Builder(null, "رد", open("accept", 74)).build())
+        if (Build.VERSION.SDK_INT >= 26) b.setTimeoutAfter(RING_MS)
+        try {
+            ctx.getSystemService(NotificationManager::class.java)?.notify(CALL_NOTIFY_ID, b.build())
+        } catch (_: SecurityException) {
+        }
+    }
+
+    fun cancelCall(ctx: Context) {
+        try {
+            ctx.getSystemService(NotificationManager::class.java)?.cancel(CALL_NOTIFY_ID)
+        } catch (_: Exception) {
+        }
+    }
+
+    /** «رفض» من الإشعار: منبعت «إنهاء» مشفّر للمتصل عبر الصندوق (بدون فتح التطبيق). */
+    fun declineFromNotification(ctx: Context, from: String, cid: String) {
+        cancelCall(ctx)
+        pendingCall = null
+        val creds = try {
+            Vault.credentials(ctx)
+        } catch (e: Exception) {
+            null
+        } ?: return
+        val id = creds["account_id"] ?: return
+        val secret = creds["auth_secret"] ?: return
+        val sealed = Chat.seal(ctx, from, JSONObject().put("k", "end").put("cid", cid).put("why", "declined").toString()) ?: return
+        try {
+            post(id, secret, emptyList(), null, JSONObject().put("to", from).put("body", sealed).put("end", true))
+        } catch (_: Exception) {
+        }
+        try {
+            Chat.addCallLog(ctx, from, "📞 مكالمة مرفوضة")
+        } catch (_: Exception) {
         }
     }
 

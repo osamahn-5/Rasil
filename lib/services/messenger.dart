@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import 'chat_store.dart';
+import 'calls.dart';
 import 'connection.dart';
 import 'media_service.dart';
 import 'push.dart';
@@ -45,6 +46,9 @@ class Messenger with WidgetsBindingObserver {
 
   /// الدفعة ١: مين عم يكتبلي هلأ (لحد إمتى). ما بينخزّن.
   final ValueNotifier<Map<String, DateTime>> typing = ValueNotifier(const {});
+
+  /// مين من يلي عم «يكتبوا» عم يسجّلوا رسالة صوتية فعلياً.
+  final Set<String> typingVoice = {};
 
   /// الدفعة ١: متصل / آخر ظهور لكل شخص.
   final ValueNotifier<Map<String, Presence>> presence = ValueNotifier(const {});
@@ -210,8 +214,8 @@ class Messenger with WidgetsBindingObserver {
   }
 
   /// «عم يكتب» لشخص (الشاشة بتنظّم كل قديش).
-  void sendTyping(String peer, bool on) {
-    RasilConnection.instance.send({'t': 'typing', 'to': peer, 'on': on});
+  void sendTyping(String peer, bool on, {bool voice = false}) {
+    RasilConnection.instance.send({'t': 'typing', 'to': peer, 'on': on, if (voice) 'a': 'voice'});
   }
 
   /// منسأل السيرفر: متصل؟ آخر ظهور؟ (طلب صغير، والجواب بيجي على presence)
@@ -219,7 +223,12 @@ class Messenger with WidgetsBindingObserver {
     RasilConnection.instance.send({'t': 'presence', 'of': peer});
   }
 
-  void _setTyping(String peer, bool on) {
+  void _setTyping(String peer, bool on, {bool voice = false}) {
+    if (on && voice) {
+      typingVoice.add(peer);
+    } else {
+      typingVoice.remove(peer);
+    }
     final m = Map<String, DateTime>.of(typing.value);
     if (on) {
       m[peer] = DateTime.now().add(_typingShow);
@@ -340,12 +349,24 @@ class Messenger with WidgetsBindingObserver {
         _syncPrivacy();
         // الدفعة ٢: ملفات انقطع رفعها
         MediaService.instance.resumeUploads();
+      // الدفعة ٣: إشارة مكالمة (مشفّرة) أو رفض من السيرفر
+      case 'call':
+        {
+          final from = f['from'];
+          final body = f['body'];
+          if (from is String && body is String) CallService.instance.onFrame(from, body);
+        }
+      case 'call_err':
+        {
+          final to = f['to'];
+          if (to is String) CallService.instance.onError(to, (f['error'] ?? '').toString());
+        }
       case 'peers_ok':
         if (_peersSentGen == _peersGen) ChatStore.peersSynced().catchError((_) {});
       case 'typing':
         {
           final from = f['from'];
-          if (from is String) _setTyping(from, f['on'] == true);
+          if (from is String) _setTyping(from, f['on'] == true, voice: f['a'] == 'voice');
         }
       case 'presence':
         {

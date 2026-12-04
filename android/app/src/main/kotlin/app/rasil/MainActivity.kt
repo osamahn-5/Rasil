@@ -40,6 +40,12 @@ class MainActivity : FlutterActivity() {
         pickResult = result
         pickKind = kind
         Media.cleanTemp(applicationContext)
+        // الكاميرا: لأنو التطبيق بيطلب إذن الكاميرا (للمكالمات)، أندرويد بيطلبه كمان للتصوير
+        if (camera && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), 74)
+            finishPick(null, "permission")
+            return
+        }
         try {
             val intent = if (camera) {
                 val f = File(Media.prepDir(this), "cam_" + UUID.randomUUID() + if (kind == "video") ".mp4" else ".jpg")
@@ -108,12 +114,23 @@ class MainActivity : FlutterActivity() {
     // الإشعارات (١.٧): المحادثة يلي لازم تنفتح لما المستخدم يضغط على إشعار
     private var pendingPeer: String? = null
     private var pushChannel: MethodChannel? = null
+    private var pendingCallAction: String? = null
 
     private fun peerFrom(intent: Intent?): String? =
         intent?.getStringExtra("peer")?.takeIf { Regex("^[0-9a-f-]{36}$").matches(it) }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        intent.getStringExtra("call")?.let { action ->
+            intent.removeExtra("call")
+            pendingCallAction = action
+            if (Build.VERSION.SDK_INT >= 27) {
+                setShowWhenLocked(true)
+                setTurnScreenOn(true)
+            }
+            pushChannel?.invokeMethod("call", action)
+            return
+        }
         val peer = peerFrom(intent) ?: return
         intent.removeExtra("peer")
         // التطبيق شغّال: منقول لفلاتر يفتح المحادثة فوراً
@@ -288,11 +305,28 @@ class MainActivity : FlutterActivity() {
         // الإشعارات (١.٧): رمز FCM، طلب الموافقة، وتنبيه فلاتر لما توصل رسائل بالخلفية
         pendingPeer = peerFrom(intent)
         intent?.removeExtra("peer")
+        intent?.getStringExtra("call")?.let { action ->
+            intent.removeExtra("call")
+            pendingCallAction = action
+            // المكالمة بتطلع فوق قفل الشاشة (وبعد المكالمة فلاتر بترجّعها)
+            if (Build.VERSION.SDK_INT >= 27) {
+                setShowWhenLocked(true)
+                setTurnScreenOn(true)
+            }
+        }
         val push = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.rasil/push")
         pushChannel = push
         push.setMethodCallHandler { call, result ->
             when (call.method) {
                 "token" -> Push.token { t -> runOnUiThread { result.success(t) } }
+                // الدفعة ٣: مكالمة واصلة بالخلفية (من إشعار المكالمة)
+                "pendingCall" -> {
+                    Push.cancelCall(applicationContext)
+                    val action = pendingCallAction
+                    pendingCallAction = null
+                    val c = Push.takePendingCall()
+                    result.success(if (c == null) null else mapOf("call" to c, "action" to (action ?: "open")))
+                }
                 // فتح التطبيق من إشعار: أي محادثة لازم تنفتح (مرة وحدة)
                 "initialPeer" -> {
                     result.success(pendingPeer)
@@ -346,6 +380,47 @@ class MainActivity : FlutterActivity() {
                     "stop" -> { Media.stop(); result.success(true) }
                     "playState" -> result.success(Media.playState())
                     "tempDir" -> result.success(File(cacheDir, "dl").apply { mkdirs() }.absolutePath)
+                    // الدفعة ٣: رنين والتطبيق مفتوح، وشاشة المكالمة فوق قفل الشاشة (وقت المكالمة بس)
+                    "ring" -> {
+                        Media.ring(ctx, call.argument<Boolean>("on") ?: false)
+                        result.success(true)
+                    }
+                    "callScreen" -> {
+                        val on = call.argument<Boolean>("on") ?: false
+                        if (Build.VERSION.SDK_INT >= 27) {
+                            setShowWhenLocked(on)
+                            setTurnScreenOn(on)
+                        }
+                        if (on) {
+                            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        } else {
+                            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                        result.success(true)
+                    }
+                    "seal" -> worker.execute {
+                        val out = try {
+                            Chat.seal(ctx, call.argument<String>("peer") ?: "", call.argument<String>("json") ?: "")
+                        } catch (e: Exception) {
+                            null
+                        }
+                        runOnUiThread { result.success(out) }
+                    }
+                    "open" -> worker.execute {
+                        val out = try {
+                            Chat.openSealed(ctx, call.argument<String>("from") ?: "", call.argument<String>("body") ?: "")
+                        } catch (e: Exception) {
+                            null
+                        }
+                        runOnUiThread { result.success(out) }
+                    }
+                    "callLog" -> worker.execute {
+                        try {
+                            Chat.addCallLog(ctx, call.argument<String>("peer") ?: "", call.argument<String>("text") ?: "")
+                        } catch (_: Exception) {
+                        }
+                        runOnUiThread { result.success(true) }
+                    }
                     else -> worker.execute {
                         try {
                             val out: Any? = when (call.method) {
@@ -370,6 +445,18 @@ class MainActivity : FlutterActivity() {
                                     true
                                 }
                                 "bytes" -> Chat.mediaBytes(ctx, id)
+                                "saveToGallery" -> {
+                                    val video = call.argument<Boolean>("video") ?: false
+                                    if (Build.VERSION.SDK_INT < 29 &&
+                                        checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+                                    ) {
+                                        runOnUiThread { requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 75) }
+                                        "permission"
+                                    } else {
+                                        val f = Chat.mediaPlainFile(ctx, id, if (video) "mp4" else "jpg")
+                                        if (f != null && Media.saveToGallery(ctx, f, video)) "ok" else "failed"
+                                    }
+                                }
                                 "playVoice" -> {
                                     val f = Chat.mediaPlainFile(ctx, id, "m4a")
                                     f != null && Media.play(ctx, id, f, call.argument<Int>("from") ?: 0)

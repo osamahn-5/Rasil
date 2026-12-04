@@ -1,4 +1,8 @@
+import 'dart:convert';
+
 import 'package:flutter/services.dart';
+
+import 'calls.dart';
 
 /// الإشعارات (المرحلة ١.٧): الجزء يلي بفلاتر صغير، والشغل كله بـ Kotlin (Push.kt).
 ///
@@ -22,13 +26,35 @@ class RasilPush {
     _ch.setMethodCallHandler((call) async {
       if (call.method == 'changed') onChanged();
       if (call.method == 'open' && call.arguments is String) onOpen(call.arguments as String);
+      // الدفعة ٣: ضغط على إشعار مكالمة والتطبيق شغّال
+      if (call.method == 'call') await _pendingCall();
       return null;
     });
+    // التطبيق انفتح من إشعار مكالمة
+    _pendingCall();
     _ch.invokeMethod('askPermission').catchError((_) => null);
     // التطبيق انفتح من إشعار وهو مسكّر
     _ch.invokeMethod<String>('initialPeer').then((p) {
       if (p != null && p.isNotEmpty) onOpen(p);
     }).catchError((_) {});
+  }
+
+  /// مكالمة وصلت بالخلفية (Kotlin فكّها): منكمّلها هون.
+  static Future<void> _pendingCall() async {
+    try {
+      final m = await _ch.invokeMethod<Map<Object?, Object?>>('pendingCall');
+      if (m == null) return;
+      final c = jsonDecode(m['call'] as String);
+      if (c is! Map) return;
+      final from = c['from'];
+      final sig = c['sig'];
+      if (from is! String || sig is! Map) return;
+      await CallService.instance.onSignal(
+        from,
+        Map<String, dynamic>.from(sig),
+        accept: m['action'] == 'accept',
+      );
+    } catch (_) {}
   }
 
   /// رمز FCM لهالموبايل، أو null إذا الإشعارات مطفية بهالنسخة.

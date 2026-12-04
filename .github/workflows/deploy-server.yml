@@ -128,6 +128,21 @@ jobs:
           printf '%s' "$FCM_SA" | $WRANGLER secret put FCM_SERVICE_ACCOUNT
           echo "✅ مفتاح الإشعارات صار بـ Cloudflare Secrets"
 
+      # الدفعة ٣: مفتاح TURN للمكالمات (من GitHub Secrets لـ Cloudflare Secrets)
+      - name: انقل مفتاح المكالمات لكلاود فلير
+        if: steps.secrets.outputs.ready == 'true'
+        env:
+          TURN_ID: ${{ secrets.TURN_KEY_ID }}
+          TURN_TOKEN: ${{ secrets.TURN_KEY_TOKEN }}
+        run: |
+          if [ -z "$TURN_ID" ] || [ -z "$TURN_TOKEN" ]; then
+            echo "ℹ️ TURN_KEY_ID أو TURN_KEY_TOKEN مو موجودين: المكالمات بتمشي بـ STUN بس (أغلب الشبكات)"
+            exit 0
+          fi
+          printf '%s' "$TURN_ID" | $WRANGLER secret put TURN_KEY_ID
+          printf '%s' "$TURN_TOKEN" | $WRANGLER secret put TURN_KEY_TOKEN
+          echo "✅ مفتاح المكالمات صار بـ Cloudflare Secrets"
+
       - name: افحص السيرفر بعد الرفع
         if: steps.secrets.outputs.ready == 'true'
         run: |

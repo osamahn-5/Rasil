@@ -93,6 +93,7 @@ class MediaService {
         'too_long' => 'الفيديو أطول من ٣ دقائق.',
         'too_big' => 'الملف كبير جداً بعد الضغط.',
         'no_app' => 'لا يوجد تطبيق كاميرا أو معرض.',
+        'permission' => 'اسمح لرَسيل باستخدام الكاميرا، ثم أعد المحاولة.',
         'bad_image' => 'تعذّر فتح الصورة.',
         _ => 'تعذّر تجهيز الملف.',
       });
@@ -285,6 +286,15 @@ class MediaService {
       _images[id] = b;
     }
     return b;
+  }
+
+  /// نسخة بمعرض الموبايل (المستخدم طلبها). بيرجّع ok / permission / failed.
+  Future<String> saveToGallery(String id, {required bool video}) async {
+    try {
+      return await _call<String>('saveToGallery', {'id': id, 'video': video}) ?? 'failed';
+    } catch (_) {
+      return 'failed';
+    }
   }
 
   Future<bool> openVideo(String id) async => await _call<bool>('openVideo', {'id': id}) ?? false;

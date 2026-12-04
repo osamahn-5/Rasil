@@ -27,9 +27,16 @@
 //   سيرفر ← موبايل:  {t:'typing', from, on}
 //                    {t:'presence', of, online, seen} أو {t:'presence', of, hidden:true}
 //   متل واتساب: يلي مخبّي آخر ظهوره ما بيشوف آخر ظهور غيره.
+//
+// الدفعة ٣ (السيرفر 0.9.0): المكالمات. السيرفر بس بيمرّر «إشارات» المكالمة،
+// وهي مشفّرة من طرف لطرف (body)، والصوت والصورة بيمشوا مباشرة بين الموبايلين.
+//   موبايل ← سيرفر:  {t:'call', to, body, ring?, end?}   (بس لجهات اتصالي)
+//   سيرفر ← موبايل:  {t:'call', from, body}  /  {t:'call_err', to, error}
+//   ring: بداية رنّة. إذا المستلم مش متصل، منحفظها ٤٥ ثانية ومنصحّيه بتنبيه مكالمة.
+//   end: انتهت/انلغت. منشيل الرنّة المحفوظة.
 
 import { DurableObject } from 'cloudflare:workers';
-import { sendWake } from './push.js';
+import { sendCallWake, sendWake } from './push.js';
 
 const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // ٣٠ يوم
 const CLEANUP_EVERY_MS = 24 * 60 * 60 * 1000; // تنظيف مرة باليوم
@@ -40,7 +47,8 @@ const MAX_PEERS = 5000; // حد قائمة جهات الاتصال والمحظ�
 const TYPING_EVERY_MS = 2000; // «عم يكتب» مرة كل ثانيتين بالكتير لنفس الشخص
 const PEER_ALLOWED = 1;
 const PEER_BLOCKED = 2;
-const PUSH_EVERY_MS = 60 * 1000; // تنبيه واحد بالدقيقة بالكتير لنفس الشخص (إذا ما سحب رسائله)
+const PUSH_EVERY_MS = 60 * 1000;
+const RING_MS = 45 * 1000; // الرنّة المحفوظة بتعيش ٤٥ ثانية // تنبيه واحد بالدقيقة بالكتير لنفس الشخص (إذا ما سحب رسائله)
 const SOCKET_STALE_MS = 45 * 1000; // الموبايل بيبعت ping كل ٢٥ ثانية: إذا سكت ٤٥ ثانية فالاتصال ميت
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -117,6 +125,9 @@ export class Mailbox extends DurableObject {
     this.#delMeta('push_at'); // صار متصل: التنبيه الجاي (إذا راح) بيطلع فوراً
     const pending = this.sql.exec('SELECT COUNT(*) AS n FROM messages').one().n;
     server.send(JSON.stringify({ t: 'ready', pending }));
+    // الدفعة ٣: في حدا عم يرن عليه؟ (صحي من تنبيه المكالمة)
+    const ring = this.#takeRing();
+    if (ring) server.send(JSON.stringify({ t: 'call', from: ring.from, body: ring.body }));
     this.#flush(server);
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -307,10 +318,17 @@ export class Mailbox extends DurableObject {
       }
       try {
         const box = this.env.MAILBOX.get(this.env.MAILBOX.idFromName(to));
-        await box.ephemeral(me, { t: 'typing', from: me, on });
+        // a: 'voice' = عم يسجّل رسالة صوتية (بدل «يكتب»)
+        await box.ephemeral(me, { t: 'typing', from: me, on, ...(msg.a === 'voice' ? { a: 'voice' } : {}) });
       } catch {
         // مش مهم: «عم يكتب» ما بينخزّن
       }
+      return;
+    }
+
+    if (msg.t === 'call') {
+      const r = await this.#callOut(me, msg);
+      if (!r.ok) ws.send(JSON.stringify({ t: 'call_err', to: msg.to, error: r.error }));
       return;
     }
 
@@ -433,7 +451,7 @@ export class Mailbox extends DurableObject {
    * الموبايل صحي من تنبيه (١.٧) وعم يسحب رسائله بدون اتصال دايم.
    * بيمسح يلي استلمها (ack)، وبيرجّع الدفعة الجاية بالترتيب.
    */
-  async pull(ackIds, me = null, sends = []) {
+  async pull(ackIds, me = null, sends = [], calls = []) {
     if (Array.isArray(ackIds) && ackIds.length > 0) await this.ack(ackIds);
     // الموبايل صحي بالخلفية وعنده شي يبعته (غالباً علامة «وصلت»): وحدة ورا التانية
     const sent = [];
@@ -444,12 +462,18 @@ export class Mailbox extends DurableObject {
         if (!r.ok) break; // الترتيب مضمون: إذا وحدة فشلت ما منبعت يلي بعدها
       }
     }
+    // الدفعة ٣: رد على مكالمة من الخلفية (مثلاً «رفض» من الإشعار)
+    if (me && UUID_RE.test(me) && Array.isArray(calls)) {
+      for (const c of calls.slice(0, 3)) await this.#callOut(me, c);
+    }
+    const ring = this.#takeRing();
     this.#delMeta('push_at'); // سحب رسائله: الرسالة الجاية بتنبّهه فوراً
     const rows = this.sql
       .exec('SELECT seq, id, sender, body FROM messages ORDER BY seq LIMIT ?', SEND_BATCH + 1)
       .toArray();
     const more = rows.length > SEND_BATCH;
     return {
+      ring: ring ? { from: ring.from, body: ring.body } : null,
       sent,
       msgs: rows.slice(0, SEND_BATCH).map((r) => ({
         seq: r.seq,
@@ -469,6 +493,72 @@ export class Mailbox extends DurableObject {
       removed += this.sql.exec('DELETE FROM messages WHERE id = ?', String(id)).rowsWritten;
     }
     return { removed };
+  }
+
+  // ───────────── الدفعة ٣: المكالمات ─────────────
+
+  /** إشارة مكالمة من صاحب الصندوق لحدا تاني. */
+  async #callOut(me, msg) {
+    const to = msg?.to;
+    if (typeof to !== 'string' || !UUID_RE.test(to) || to === me) return { ok: false, error: 'bad_to' };
+    if (typeof msg.body !== 'string' || msg.body.length === 0 || msg.body.length > MAX_FRAME) {
+      return { ok: false, error: 'bad_body' };
+    }
+    // بس لجهات اتصالي (ما حدا بيرن على غريب، ولا على محظور)
+    if (this.#peerState(to) !== PEER_ALLOWED) return { ok: false, error: 'not_contact' };
+    if (this.env.CALL_LIMIT) {
+      try {
+        const { success } = await this.env.CALL_LIMIT.limit({ key: 'call:' + me });
+        if (!success) return { ok: false, error: 'too_many_requests' };
+      } catch {
+        // منكمّل
+      }
+    }
+    try {
+      const box = this.env.MAILBOX.get(this.env.MAILBOX.idFromName(to));
+      return await box.callIn(me, { body: msg.body, ring: msg.ring === true, end: msg.end === true });
+    } catch {
+      return { ok: false, error: 'retry' };
+    }
+  }
+
+  /** إشارة مكالمة جاية من حساب تاني (RPC). */
+  async callIn(from, f) {
+    if (!UUID_RE.test(from)) return { ok: false, error: 'bad_from' };
+    // محظور أو مش من جهات اتصالي: ما بترن (والمتصل ما بيعرف ليش)
+    if (this.#peerState(from) !== PEER_ALLOWED) return { ok: true };
+    if (f.end) this.#delMeta('ring');
+    const ws = this.#liveSocket();
+    if (ws) {
+      try {
+        ws.send(JSON.stringify({ t: 'call', from, body: f.body }));
+        return { ok: true };
+      } catch {
+        // الاتصال مات: منكمّل كأنو مش متصل
+      }
+    }
+    if (f.ring) {
+      // مش متصل: منحفظ الرنّة ومنصحّيه (بدون حد الدقيقة تبع الرسائل)
+      this.#setMeta('ring', JSON.stringify({ from, body: f.body, at: Date.now() }));
+      const token = this.#getMeta('push_token');
+      if (token && this.env.FCM_SERVICE_ACCOUNT) {
+        this.ctx.waitUntil(sendCallWake(this.env, token));
+      }
+    }
+    return { ok: true };
+  }
+
+  /** الرنّة المحفوظة (إذا لسا جديدة). بتنمسح أول ما تنقرا. */
+  #takeRing() {
+    const raw = this.#getMeta('ring');
+    if (!raw) return null;
+    this.#delMeta('ring');
+    try {
+      const r = JSON.parse(raw);
+      return Date.now() - r.at < RING_MS ? r : null;
+    } catch {
+      return null;
+    }
   }
 
   // ───────────── الدفعة ١: جهات الاتصال، الحظر، الحضور ─────────────

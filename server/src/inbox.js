@@ -36,11 +36,15 @@ export async function inboxPull(request, env) {
   if (text.length > MAX_BODY) return fail('too_big', 413);
   let ack = [];
   let send = [];
+  let calls = [];
   if (text) {
     try {
       const body = JSON.parse(text);
       if (Array.isArray(body?.ack)) {
         ack = body.ack.filter((x) => typeof x === 'string' && x.length <= 64).slice(0, 500);
+      }
+      if (Array.isArray(body?.call)) {
+        calls = body.call.filter((x) => x && typeof x === 'object').slice(0, 3);
       }
       if (Array.isArray(body?.send)) {
         send = body.send.filter((x) => x && typeof x === 'object').slice(0, 5);
@@ -51,6 +55,6 @@ export async function inboxPull(request, env) {
   }
 
   const box = env.MAILBOX.get(env.MAILBOX.idFromName(who.id));
-  const r = await box.pull(ack, who.id, send);
-  return json({ ok: true, msgs: r.msgs, more: r.more, sent: r.sent });
+  const r = await box.pull(ack, who.id, send, calls);
+  return json({ ok: true, msgs: r.msgs, more: r.more, sent: r.sent, ring: r.ring });
 }

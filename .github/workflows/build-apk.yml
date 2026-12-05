@@ -110,7 +110,9 @@ jobs:
         if: failure()
         run: |
           [ -f /tmp/build.log ] || exit 0
-          grep -nE "^e: |error:|Error:|FAILED|Expected|Actual|══╡|was thrown|\.dart:[0-9]+:[0-9]+" /tmp/build.log | head -60 > /tmp/err.txt || true
+          grep -nE "^e: |error:|Error:|Expected|Actual|══╡|was thrown|\.dart:[0-9]+:[0-9]+" /tmp/build.log | head -50 > /tmp/err.txt || true
+          # سبب فشل Gradle (بيجي تحت «What went wrong»)
+          grep -n -A 10 "What went wrong" /tmp/build.log | head -40 >> /tmp/err.txt || true
           [ -s /tmp/err.txt ] || tail -40 /tmp/build.log > /tmp/err.txt
           split -l 12 /tmp/err.txt /tmp/err_
           for f in /tmp/err_*; do

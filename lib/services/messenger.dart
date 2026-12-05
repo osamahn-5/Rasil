@@ -419,7 +419,7 @@ class Messenger with WidgetsBindingObserver {
         if (typing.value.containsKey(from)) _setTyping(from, false);
         // الدفعة ٢: الصور والصوتيات بتنزل لحالها (الفيديو بكبسة)
         final mk = r?['media'];
-        if (mk == 'image' || mk == 'voice') MediaService.instance.download(id);
+        if (mk == 'image' || mk == 'voice') MediaService.instance.autoDownloadId(id);
         {
           final old = presence.value[from];
           if (old != null && !old.hidden) _setPresence(from, const Presence(online: true));

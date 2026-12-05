@@ -435,6 +435,43 @@ class MainActivity : FlutterActivity() {
                     "stop" -> { Media.stop(); result.success(true) }
                     "playState" -> result.success(Media.playState())
                     "tempDir" -> result.success(File(cacheDir, "dl").apply { mkdirs() }.absolutePath)
+                    // إعدادات الوسائط: جودة الإرسال والتنزيل التلقائي
+                    "getPref" -> result.success(
+                        getSharedPreferences("media", MODE_PRIVATE).getString(call.argument<String>("key") ?: "", null),
+                    )
+                    "setPref" -> {
+                        val k = call.argument<String>("key") ?: ""
+                        if (k in setOf("quality", "auto")) {
+                            getSharedPreferences("media", MODE_PRIVATE).edit()
+                                .putString(k, call.argument<String>("value") ?: "").apply()
+                        }
+                        result.success(true)
+                    }
+                    // على واي فاي (أو نت مش محسوب) هلأ؟
+                    "unmetered" -> {
+                        val cm = getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+                        result.success(!cm.isActiveNetworkMetered)
+                    }
+                    // الدفعة ٣: «الظهور فوق التطبيقات» (لتطلع شاشة المكالمة فوق القفل على بعض الموبايلات)
+                    "overlayOk" -> result.success(Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(this))
+                    "overlaySettings" -> {
+                        try {
+                            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                        } catch (_: Exception) {
+                            try {
+                                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                            } catch (_: Exception) {
+                            }
+                        }
+                        result.success(true)
+                    }
+                    "appSettings" -> {
+                        try {
+                            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                        } catch (_: Exception) {
+                        }
+                        result.success(true)
+                    }
                     // الدفعة ٣: رنين والتطبيق مفتوح، وشاشة المكالمة فوق قفل الشاشة (وقت المكالمة بس)
                     "ring" -> {
                         Media.ring(ctx, call.argument<Boolean>("on") ?: false)

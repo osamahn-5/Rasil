@@ -16,10 +16,12 @@ import android.os.SystemClock
 import android.util.Base64
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.effect.Presentation
 import androidx.media3.transformer.AudioEncoderSettings
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
@@ -46,6 +48,22 @@ import java.util.UUID
 object Media {
 
     const val MAX_PIXELS = 16_000_000L
+
+    /**
+     * جودة الصور والفيديو يلي ببعتها (من الإعدادات، الافتراضي «عالية»):
+     * - high: الدقة الأصلية (صورة لحد ١٦ ميغابكسل، فيديو بدقته وإطاراته).
+     * - medium: صورة لحد ٢٥٦٠ بكسل أطول ضلع، فيديو لحد 1080p (أقصر ضلع ١٠٨٠).
+     * - low (موفّرة): صورة ١٦٠٠ بكسل، فيديو 480p بحوالي ١ ميغابت.
+     * الضغط بيصير عند المرسل لأنو الملف مشفّر من طرف لطرف (السيرفر ما بيقدر يصغّره).
+     */
+    fun quality(ctx: Context): String =
+        ctx.getSharedPreferences("media", Context.MODE_PRIVATE).getString("quality", "high") ?: "high"
+
+    private fun imageMaxPixels(q: String): Long = when (q) {
+        "low" -> 1600L * 1200
+        "medium" -> 2560L * 1920
+        else -> MAX_PIXELS
+    }
     const val MAX_VIDEO_MS = 5 * 60 * 1000L
     const val MAX_VOICE_MS = 15 * 60 * 1000L
     const val MAX_FILE = 95L * 1024 * 1024
@@ -97,17 +115,18 @@ object Media {
         cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         require(bounds.outWidth > 0 && bounds.outHeight > 0) { "bad_image" }
         // الدقة الأصلية، إلا إذا الصورة أكبر من ١٦ ميغابكسل
+        val maxPx = imageMaxPixels(quality(ctx))
         var sample = 1
-        while (bounds.outWidth.toLong() * bounds.outHeight / ((sample * 2L) * (sample * 2L)) >= MAX_PIXELS) sample *= 2
+        while (bounds.outWidth.toLong() * bounds.outHeight / ((sample * 2L) * (sample * 2L)) >= maxPx) sample *= 2
         var bmp = cr.openInputStream(uri)?.use {
             BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
         } ?: throw IllegalArgumentException("bad_image")
         val pixels = bmp.width.toLong() * bmp.height
         val rot = orientation(ctx, uri)
-        if (pixels > MAX_PIXELS || rot != 0) {
+        if (pixels > maxPx || rot != 0) {
             val m = Matrix()
-            if (pixels > MAX_PIXELS) {
-                val s = kotlin.math.sqrt(MAX_PIXELS.toDouble() / pixels).toFloat()
+            if (pixels > maxPx) {
+                val s = kotlin.math.sqrt(maxPx.toDouble() / pixels).toFloat()
                 m.postScale(s, s)
             }
             if (rot != 0) m.postRotate(rot.toFloat())
@@ -116,7 +135,12 @@ object Media {
             bmp = t
         }
         val out = File(prepDir(ctx), UUID.randomUUID().toString() + ".jpg")
-        FileOutputStream(out).use { bmp.compress(Bitmap.CompressFormat.JPEG, 82, it) }
+        val jpegQ = when (quality(ctx)) {
+            "low" -> 72
+            "medium" -> 78
+            else -> 82
+        }
+        FileOutputStream(out).use { bmp.compress(Bitmap.CompressFormat.JPEG, jpegQ, it) }
         val thumb = thumbOf(bmp)
         val w = bmp.width
         val h = bmp.height
@@ -157,7 +181,20 @@ object Media {
         val dur = info.dur
         val thumb = info.thumb
         // معدّل حسب الدقة الأصلية (~٠٫٠٦ بت/بكسل)، وبينزل إذا لازم ليضل الملف تحت الحد
-        val wanted = (info.w.toLong() * info.h * minOf(info.fps, 60f) * 0.06).toLong().coerceIn(1_200_000L, 8_000_000L)
+        val q = quality(ctx)
+        // أقصر ضلع حسب الجودة (عالية = الأصلية)
+        val shortSide = minOf(info.w, info.h)
+        val maxShort = when (q) {
+            "low" -> 480
+            "medium" -> 1080
+            else -> Int.MAX_VALUE
+        }
+        val scale = if (shortSide > maxShort) maxShort.toDouble() / shortSide else 1.0
+        val outPixels = (info.w * scale) * (info.h * scale)
+        val fps = minOf(info.fps, if (q == "low") 30f else 60f)
+        val bpp = if (q == "low") 0.045 else 0.06
+        val wanted = (outPixels * fps * bpp).toLong()
+            .coerceIn(if (q == "low") 500_000L else 1_200_000L, if (q == "low") 1_200_000L else 8_000_000L)
         val budget = ((MAX_FILE * 8 * 0.9) / maxOf(dur / 1000.0, 1.0) - 96_000).toLong()
         val videoBitrate = minOf(wanted, budget).coerceAtLeast(600_000L).toInt()
         if (dur <= 0) return done(null, "bad_video")
@@ -201,7 +238,13 @@ object Media {
                     })
                     .build()
                 // بدون تصغير: الدقة والإطارات الأصلية
-                val item = EditedMediaItem.Builder(MediaItem.fromUri(uri)).build()
+                val item = if (scale < 1.0) {
+                    EditedMediaItem.Builder(MediaItem.fromUri(uri))
+                        .setEffects(Effects(listOf(), listOf(Presentation.createForShortSide(maxShort))))
+                        .build()
+                } else {
+                    EditedMediaItem.Builder(MediaItem.fromUri(uri)).build()
+                }
                 transformer.start(item, out.absolutePath)
             } catch (e: Exception) {
                 out.delete()

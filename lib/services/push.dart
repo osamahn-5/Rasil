@@ -81,6 +81,27 @@ class RasilPush {
     } catch (_) {}
   }
 
+  /// «الظهور فوق التطبيقات»: بعض الموبايلات بتحتاجه لتطلع شاشة المكالمة فوق القفل.
+  static Future<bool> overlayOk() async {
+    try {
+      return await const MethodChannel('app.rasil/media').invokeMethod<bool>('overlayOk') ?? true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  static Future<void> openOverlaySettings() async {
+    try {
+      await const MethodChannel('app.rasil/media').invokeMethod('overlaySettings');
+    } catch (_) {}
+  }
+
+  static Future<void> openAppSettings() async {
+    try {
+      await const MethodChannel('app.rasil/media').invokeMethod('appSettings');
+    } catch (_) {}
+  }
+
   /// رمز FCM لهالموبايل، أو null إذا الإشعارات مطفية بهالنسخة.
   static Future<String?> token() async {
     try {

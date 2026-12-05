@@ -189,12 +189,45 @@ class MediaService {
 
   // ───────────── الاستلام ─────────────
 
-  /// صور وصوتيات: بتنزل لحالها (مرة وحدة بكل تشغيل). الفيديو لا.
+  // ───────────── الإعدادات ─────────────
+
+  /// جودة الإرسال: high / medium / low.
+  final ValueNotifier<String> quality = ValueNotifier('high');
+
+  /// التنزيل التلقائي للصور والصوتيات: always / wifi / never.
+  final ValueNotifier<String> auto = ValueNotifier('always');
+  bool _prefsLoaded = false;
+
+  Future<void> loadPrefs() async {
+    if (_prefsLoaded) return;
+    _prefsLoaded = true;
+    try {
+      quality.value = await _call<String>('getPref', {'key': 'quality'}) ?? 'high';
+      auto.value = await _call<String>('getPref', {'key': 'auto'}) ?? 'always';
+    } catch (_) {}
+  }
+
+  Future<void> setPref(String key, String value) async {
+    await _call<bool>('setPref', {'key': key, 'value': value});
+    if (key == 'quality') quality.value = value;
+    if (key == 'auto') auto.value = value;
+  }
+
+  /// صور وصوتيات: بتنزل لحالها (مرة وحدة بكل تشغيل) حسب الإعداد. الفيديو بكبسة.
   void autoDownload(ChatMsg m) {
     final md = m.media;
     if (md == null || m.mine || md.state != MediaState.remote || md.kind == MediaKind.video) return;
-    if (!_triedAuto.add(m.id)) return;
-    unawaited(download(m.id));
+    autoDownloadId(m.id);
+  }
+
+  void autoDownloadId(String id) {
+    if (!_triedAuto.add(id)) return;
+    unawaited(() async {
+      await loadPrefs();
+      if (auto.value == 'never') return;
+      if (auto.value == 'wifi' && !(await _call<bool>('unmetered') ?? true)) return;
+      await download(id);
+    }());
   }
 
   Future<void> download(String id) async {

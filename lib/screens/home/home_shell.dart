@@ -41,7 +41,11 @@ class _HomeShellState extends State<HomeShell> {
   Future<void> _checkFullScreen() async {
     if (_askedFullScreen) return;
     _askedFullScreen = true;
-    if (await RasilPush.fullScreenOk() || !mounted) return;
+    if (await RasilPush.fullScreenOk()) {
+      await _checkOverlay();
+      return;
+    }
+    if (!mounted) return;
     final go = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -56,6 +60,26 @@ class _HomeShellState extends State<HomeShell> {
       ),
     );
     if (go == true) await RasilPush.openFullScreenSettings();
+  }
+
+  /// «الظهور فوق التطبيقات»: من دونه، بعض الموبايلات بتبيّن المكالمة كإشعار بس.
+  Future<void> _checkOverlay() async {
+    if (await RasilPush.overlayOk() || !mounted) return;
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('شاشة المكالمات الواردة'),
+        content: const Text(
+          'حتى تظهر شاشة المكالمة وهاتفك مقفل، اسمح لرَسيل «بالظهور فوق التطبيقات». '
+          'في بعض الهواتف (مثل realme وOPPO وXiaomi) فعّل أيضاً «العرض على شاشة القفل» من أذونات التطبيق.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('لاحقاً')),
+          TextButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('السماح')),
+        ],
+      ),
+    );
+    if (go == true) await RasilPush.openOverlaySettings();
   }
 
   /// فتح محادثة من إشعار: منرجع للشاشة الرئيسية ومنفتحها.

@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 
 import '../../data/session.dart';
 import '../../services/chat_store.dart';
+import '../../services/media_service.dart';
 import '../../services/messenger.dart';
+import '../../services/push.dart';
 import '../../theme/rasil_palette.dart';
 import '../../theme/rasil_widgets.dart';
 import '../../widgets/common.dart';
@@ -18,6 +20,89 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   bool _saver = false;
+
+  @override
+  void initState() {
+    super.initState();
+    MediaService.instance.loadPrefs();
+  }
+
+  /// قائمة خيارات وحفظ الاختيار (إعدادات الوسائط).
+  Future<void> _choose({
+    required String title,
+    required String key,
+    required String current,
+    required Map<String, String> options,
+  }) async {
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 18, 20, 6),
+              child: Text(title, style: Theme.of(ctx).textTheme.bodyMedium),
+            ),
+            for (final e in options.entries)
+              ListTile(
+                title: Text(e.value),
+                trailing: e.key == current ? const Icon(Icons.check_rounded, color: RasilPalette.navy) : null,
+                onTap: () => Navigator.of(ctx).pop(e.key),
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (choice == null || choice == current) return;
+    await MediaService.instance.setPref(key, choice);
+    if (mounted) showRasilSnack(context, 'تم الحفظ');
+  }
+
+  /// شرح وأزرار لأذونات شاشة المكالمة فوق القفل.
+  Future<void> _callScreenHelp() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'لتظهر شاشة المكالمة وهاتفك مقفل:\n'
+                '١. اسمح «بالظهور فوق التطبيقات».\n'
+                '٢. من أذونات التطبيق فعّل «العرض على شاشة القفل» و«النوافذ المنبثقة» إن وُجدت '
+                '(خاصة في realme وOPPO وXiaomi).\n'
+                '٣. أوقف «توفير البطارية» لرَسيل.',
+                style: Theme.of(ctx).textTheme.bodyMedium,
+              ),
+              const SizedBox(height: 14),
+              RasilButton(
+                label: 'الظهور فوق التطبيقات',
+                kind: RasilButtonKind.blue,
+                height: 46,
+                onPressed: RasilPush.openOverlaySettings,
+              ),
+              const SizedBox(height: 8),
+              RasilButton(
+                label: 'أذونات التطبيق',
+                kind: RasilButtonKind.slate,
+                height: 46,
+                onPressed: RasilPush.openAppSettings,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 
   /// مين بيشوف «آخر ظهور» و«متصل» (الدفعة ١). متل واتساب: يلي بيخبّي تبعو ما بيشوف تبع غيرو.
   Future<void> _privacy() async {
@@ -181,6 +266,42 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   title: 'آخر ظهور',
                   chevron: true,
                   onTap: _privacy,
+                ),
+                SettingRow(
+                  icon: Icons.high_quality_outlined,
+                  title: 'جودة الصور والفيديو المرسلة',
+                  chevron: true,
+                  onTap: () => _choose(
+                    title: 'جودة ما ترسله. الجودة الأعلى أوضح لكنها تستهلك إنترنت أكثر عندك وعند المستلم.',
+                    key: 'quality',
+                    current: MediaService.instance.quality.value,
+                    options: const {
+                      'high': 'عالية (الدقة الأصلية)',
+                      'medium': 'متوسطة (حتى 1080p)',
+                      'low': 'موفّرة (480p، أقل استهلاك)',
+                    },
+                  ),
+                ),
+                SettingRow(
+                  icon: Icons.download_for_offline_outlined,
+                  title: 'التنزيل التلقائي للصور والصوتيات',
+                  chevron: true,
+                  onTap: () => _choose(
+                    title: 'الفيديو لا يُنزَّل تلقائياً أبداً، بل عند الضغط عليه.',
+                    key: 'auto',
+                    current: MediaService.instance.auto.value,
+                    options: const {
+                      'always': 'دائماً',
+                      'wifi': 'عبر Wi-Fi فقط',
+                      'never': 'يدوياً فقط',
+                    },
+                  ),
+                ),
+                SettingRow(
+                  icon: Icons.phone_in_talk_outlined,
+                  title: 'شاشة المكالمات الواردة',
+                  chevron: true,
+                  onTap: _callScreenHelp,
                 ),
                 SettingRow(
                   icon: Icons.block_rounded,

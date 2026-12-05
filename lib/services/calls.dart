@@ -342,9 +342,8 @@ class CallService {
   /// كل ٤ ثواني منشوف المكالمة ماشية مباشرة ولا عبر TURN، ومنظبط الجودة:
   /// - مباشر (مجاني): فيديو لحد 720p و٦٠ إطار (إذا الكاميرا بتدعم) و٣٫٥ ميغابت،
   ///   وWebRTC بيخفّف ويقوّي لحاله لحظة بلحظة حسب سرعة النت عند الطرفين.
-  /// - عبر TURN (من الباقة): الصوت متل ما هو (أهم شي)، والفيديو بيضل 720p بس
-  ///   لحد ٩٠٠ كيلوبت و٢٤ إطار، و«حافظ عالدقة»: إذا النت ضعف بتنزل الإطارات مش الدقة.
-  ///   تقريباً ٦٨ ميغا لكل ١٠ دقايق بكل اتجاه.
+  /// - عبر TURN (من الباقة): الصوت متل ما هو (أهم شي)، والفيديو لحد 720p و٣٠ إطار
+  ///   و١٫٢ ميغابت، ومتوازن إذا النت ضعف. تقريباً ٩٠ ميغا لكل ١٠ دقايق بكل اتجاه.
   void _watchRoute() {
     _statsTimer?.cancel();
     _checkRoute();
@@ -403,8 +402,8 @@ class CallService {
         if (kind == null) continue;
         final p = sender.parameters;
         if (kind == 'video') {
-          p.degradationPreference =
-              relay ? RTCDegradationPreference.MAINTAIN_RESOLUTION : RTCDegradationPreference.BALANCED;
+          // متوازن: إذا النت ضعف بيخفّف شوي من الدقة وشوي من الإطارات (مش واحد بس)
+          p.degradationPreference = RTCDegradationPreference.BALANCED;
         }
         final enc = p.encodings;
         if (enc == null || enc.isEmpty) continue;
@@ -414,8 +413,8 @@ class CallService {
             e.maxBitrate = 48000;
             e.priority = RTCPriorityType.high;
           } else {
-            e.maxBitrate = relay ? 900000 : 3500000;
-            e.maxFramerate = relay ? 24 : 60;
+            e.maxBitrate = relay ? 1200000 : 3500000;
+            e.maxFramerate = relay ? 30 : 60;
             e.scaleResolutionDownBy = 1.0;
             e.priority = RTCPriorityType.low;
           }

@@ -17,8 +17,11 @@
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <!-- شاشة المكالمة الواردة على موبايلات بتمنع «الشاشة الكاملة» (بيطلب موافقة المستخدم) -->
-    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- المكالمة شغّالة والتطبيق بالخلفية/نافذة صغيرة، ومشاركة الشاشة -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
@@ -34,6 +37,8 @@
             android:theme="@style/LaunchTheme"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
             android:hardwareAccelerated="true"
+            android:supportsPictureInPicture="true"
+            android:resizeableActivity="true"
             android:windowSoftInputMode="adjustResize">
             <!-- Specifies an Android theme to apply to this Activity as soon as
                  the Android process has started. This theme is visible to the user
@@ -58,6 +63,11 @@
             android:excludeFromRecents="true"
             android:taskAffinity="app.rasil.call"
             android:theme="@android:style/Theme.Black.NoTitleBar" />
+        <!-- الدفعة ٣: خدمة «مكالمة شغّالة» (الميكروفون والكاميرا ومشاركة الشاشة بالخلفية) -->
+        <service
+            android:name=".CallKeepService"
+            android:exported="false"
+            android:foregroundServiceType="microphone|camera|mediaProjection" />
         <!-- الدفعة ٣: زر «رفض» بإشعار المكالمة -->
         <receiver
             android:name=".CallDeclineReceiver"

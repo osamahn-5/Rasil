@@ -28,6 +28,8 @@ class RasilPush {
       if (call.method == 'open' && call.arguments is String) onOpen(call.arguments as String);
       // الدفعة ٣: ضغط على إشعار مكالمة والتطبيق شغّال
       if (call.method == 'call') await _pendingCall();
+      // نافذة الفيديو الصغيرة (PiP) فتحت/سكّرت
+      if (call.method == 'pip') CallService.instance.pip.value = call.arguments == true;
       // المتصل لغى والتطبيق بالخلفية: Kotlin وقّف الرنين، وفلاتر بتسكّر الشاشة
       if (call.method == 'callSignal' && call.arguments is String) {
         try {
@@ -81,18 +83,25 @@ class RasilPush {
     } catch (_) {}
   }
 
-  /// «الظهور فوق التطبيقات»: بعض الموبايلات بتحتاجه لتطلع شاشة المكالمة فوق القفل.
-  static Future<bool> overlayOk() async {
+  /// موبايلات Xiaomi/realme/OPPO/vivo… إلها إذن خاص «العرض على شاشة القفل».
+  /// ما في تطبيق بيقدر يفعّله لحاله، فمنفتح صفحته مباشرة (مرة وحدة).
+  static Future<bool> lockPermNeeded() async {
     try {
-      return await const MethodChannel('app.rasil/media').invokeMethod<bool>('overlayOk') ?? true;
+      return await const MethodChannel('app.rasil/media').invokeMethod<bool>('lockPermNeeded') ?? false;
     } catch (_) {
-      return true;
+      return false;
     }
   }
 
-  static Future<void> openOverlaySettings() async {
+  static Future<void> openLockPermission() async {
     try {
-      await const MethodChannel('app.rasil/media').invokeMethod('overlaySettings');
+      await const MethodChannel('app.rasil/media').invokeMethod('lockPermSettings');
+    } catch (_) {}
+  }
+
+  static Future<void> lockPermLater() async {
+    try {
+      await const MethodChannel('app.rasil/media').invokeMethod('lockPermLater');
     } catch (_) {}
   }
 

@@ -143,6 +143,68 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    // المكالمة شغّالة؟ (لنافذة الفيديو الصغيرة لما المستخدم يطلع من التطبيق)
+    private var callActive = false
+    private var callVideo = false
+
+    private fun enterPip(): Boolean {
+        if (Build.VERSION.SDK_INT < 26) return false
+        return try {
+            enterPictureInPictureMode(
+                android.app.PictureInPictureParams.Builder().setAspectRatio(android.util.Rational(9, 16)).build(),
+            )
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    // ضغط زر «الرئيسية» وسط مكالمة فيديو: منكمّلها بنافذة صغيرة (متل تيليغرام)
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (callActive && callVideo) enterPip()
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: android.content.res.Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        try {
+            pushChannel?.invokeMethod("pip", isInPictureInPictureMode)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun openLockScreenPermission() {
+        val pkg = packageName
+        val m = Build.MANUFACTURER.lowercase()
+        val tries = mutableListOf<Intent>()
+        if (m.contains("xiaomi") || m.contains("redmi") || m.contains("poco")) {
+            tries.add(
+                Intent("miui.intent.action.APP_PERM_EDITOR")
+                    .setClassName("com.miui.securitycenter", "com.miui.permcenter.permissions.PermissionsEditorActivity")
+                    .putExtra("extra_pkgname", pkg),
+            )
+        }
+        if (m.contains("vivo") || m.contains("iqoo")) {
+            tries.add(
+                Intent().setClassName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.SoftPermissionDetailActivity")
+                    .putExtra("packagename", pkg),
+            )
+        }
+        if (m.contains("oppo") || m.contains("realme") || m.contains("oneplus")) {
+            tries.add(
+                Intent().setClassName("com.coloros.safecenter", "com.coloros.safecenter.permission.PermissionAppAllPermissionActivity")
+                    .putExtra("packageName", pkg),
+            )
+        }
+        tries.add(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")))
+        for (i in tries) {
+            try {
+                startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                return
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     private fun peerFrom(intent: Intent?): String? =
         intent?.getStringExtra("peer")?.takeIf { Regex("^[0-9a-f-]{36}$").matches(it) }
 
@@ -452,18 +514,45 @@ class MainActivity : FlutterActivity() {
                         val cm = getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
                         result.success(!cm.isActiveNetworkMetered)
                     }
-                    // الدفعة ٣: «الظهور فوق التطبيقات» (لتطلع شاشة المكالمة فوق القفل على بعض الموبايلات)
-                    "overlayOk" -> result.success(Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(this))
-                    "overlaySettings" -> {
-                        try {
-                            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-                        } catch (_: Exception) {
-                            try {
-                                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
-                            } catch (_: Exception) {
-                            }
+                    // موبايلات (Xiaomi، realme/OPPO، vivo…) إلها إذن خاص «العرض على شاشة القفل».
+                    // ما في تطبيق بيقدر يفعّله لحاله: منفتح صفحته مباشرة، ومنسأل مرة وحدة.
+                    "lockPermNeeded" -> {
+                        val m = Build.MANUFACTURER.lowercase()
+                        val oem = listOf("xiaomi", "redmi", "poco", "oppo", "realme", "oneplus", "vivo", "iqoo", "huawei", "honor")
+                            .any { m.contains(it) }
+                        val asked = getSharedPreferences("media", MODE_PRIVATE).getBoolean("lock_asked", false)
+                        result.success(oem && !asked)
+                    }
+                    "lockPermSettings" -> {
+                        getSharedPreferences("media", MODE_PRIVATE).edit().putBoolean("lock_asked", true).apply()
+                        openLockScreenPermission()
+                        result.success(true)
+                    }
+                    "lockPermLater" -> {
+                        getSharedPreferences("media", MODE_PRIVATE).edit().putBoolean("lock_asked", true).apply()
+                        result.success(true)
+                    }
+                    // المكالمة: خدمة «مكالمة شغّالة» + نافذة صغيرة (PiP)
+                    "callMode" -> {
+                        val active = call.argument<Boolean>("active") ?: false
+                        callVideo = call.argument<Boolean>("video") ?: false
+                        callActive = active
+                        if (active) {
+                            CallKeepService.start(
+                                ctx,
+                                callVideo,
+                                call.argument<Boolean>("sharing") ?: false,
+                                call.argument<String>("title") ?: "رَسيل",
+                            )
+                        } else {
+                            CallKeepService.stop(ctx)
                         }
                         result.success(true)
+                    }
+                    "pip" -> result.success(enterPip())
+                    "sha256" -> {
+                        val data = call.argument<ByteArray>("data") ?: ByteArray(0)
+                        result.success(java.security.MessageDigest.getInstance("SHA-256").digest(data))
                     }
                     "appSettings" -> {
                         try {
@@ -619,6 +708,7 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         Push.onChanged = null
         Push.onCallSignal = null
+        CallKeepService.stop(applicationContext)
         pushChannel = null
         worker.shutdown()
         super.onDestroy()

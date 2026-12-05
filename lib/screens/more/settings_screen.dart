@@ -77,25 +77,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
             children: [
               Text(
                 'لتظهر شاشة المكالمة وهاتفك مقفل:\n'
-                '١. اسمح «بالظهور فوق التطبيقات».\n'
-                '٢. من أذونات التطبيق فعّل «العرض على شاشة القفل» و«النوافذ المنبثقة» إن وُجدت '
-                '(خاصة في realme وOPPO وXiaomi).\n'
-                '٣. أوقف «توفير البطارية» لرَسيل.',
+                '١. من أذونات رَسيل فعّل «العرض على شاشة القفل» و«النوافذ المنبثقة» إن وُجدت '
+                '(خاصة في realme وOPPO وXiaomi وvivo).\n'
+                '٢. أوقف «توفير البطارية» لرَسيل.',
                 style: Theme.of(ctx).textTheme.bodyMedium,
               ),
               const SizedBox(height: 14),
               RasilButton(
-                label: 'الظهور فوق التطبيقات',
+                label: 'أذونات رَسيل',
                 kind: RasilButtonKind.blue,
                 height: 46,
-                onPressed: RasilPush.openOverlaySettings,
-              ),
-              const SizedBox(height: 8),
-              RasilButton(
-                label: 'أذونات التطبيق',
-                kind: RasilButtonKind.slate,
-                height: 46,
-                onPressed: RasilPush.openAppSettings,
+                onPressed: RasilPush.openLockPermission,
               ),
             ],
           ),

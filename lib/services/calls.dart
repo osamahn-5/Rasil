@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -25,14 +26,21 @@ class CallState {
     this.since,
     this.muted = false,
     this.speaker = false,
-    this.cameraOff = false,
-    this.remoteVideo = false,
+    this.camOn = false,
+    this.sharing = false,
+    this.remoteCam = false,
+    this.remoteScreen = false,
+    this.weakVideo = false,
     this.relay,
+    this.bars = 4,
+    this.emojis,
     this.note,
   });
 
   final String peer;
   final String title;
+
+  /// المكالمة بلّشت فيديو.
   final bool video;
   final CallPhase phase;
 
@@ -40,24 +48,48 @@ class CallState {
   final DateTime? since;
   final bool muted;
   final bool speaker;
-  final bool cameraOff;
-  final bool remoteVideo;
+
+  /// كاميرتي عم تنبعت.
+  final bool camOn;
+
+  /// عم شارك شاشتي.
+  final bool sharing;
+
+  /// الطرف التاني فاتح كاميرته / عم يشارك شاشته.
+  final bool remoteCam;
+  final bool remoteScreen;
+
+  /// الفيديو تبعي موقّف مؤقتاً لضعف الشبكة (الصوت أولاً).
+  final bool weakVideo;
 
   /// الطريق: null = لسا ما عرفنا، false = مباشر بين الموبايلين (WebRTC، مجاني)،
   /// true = عبر خادم TURN (من باقة كلاود فلير).
   final bool? relay;
 
+  /// جودة الشبكة ١..٤ (متل خطوط الإشارة).
+  final int bars;
+
+  /// ٤ رموز تحقّق (متل تيليغرام): إذا نفسها عند الطرفين، ما حدا بالنص.
+  final List<String>? emojis;
+
   /// سبب الانتهاء (للعرض).
   final String? note;
+
+  bool get remoteVideo => remoteCam || remoteScreen;
 
   CallState copy({
     CallPhase? phase,
     DateTime? since,
     bool? muted,
     bool? speaker,
-    bool? cameraOff,
-    bool? remoteVideo,
+    bool? camOn,
+    bool? sharing,
+    bool? remoteCam,
+    bool? remoteScreen,
+    bool? weakVideo,
     bool? relay,
+    int? bars,
+    List<String>? emojis,
     String? note,
   }) =>
       CallState(
@@ -68,9 +100,14 @@ class CallState {
         since: since ?? this.since,
         muted: muted ?? this.muted,
         speaker: speaker ?? this.speaker,
-        cameraOff: cameraOff ?? this.cameraOff,
-        remoteVideo: remoteVideo ?? this.remoteVideo,
+        camOn: camOn ?? this.camOn,
+        sharing: sharing ?? this.sharing,
+        remoteCam: remoteCam ?? this.remoteCam,
+        remoteScreen: remoteScreen ?? this.remoteScreen,
+        weakVideo: weakVideo ?? this.weakVideo,
         relay: relay ?? this.relay,
+        bars: bars ?? this.bars,
+        emojis: emojis ?? this.emojis,
         note: note ?? this.note,
       );
 }
@@ -99,12 +136,25 @@ class CallService {
 
   final ValueNotifier<CallState?> state = ValueNotifier(null);
 
+  /// التطبيق بنافذة صغيرة (PiP) هلأ.
+  final ValueNotifier<bool> pip = ValueNotifier(false);
+
   final RTCVideoRenderer localRenderer = RTCVideoRenderer();
   final RTCVideoRenderer remoteRenderer = RTCVideoRenderer();
   bool _renderersReady = false;
 
   RTCPeerConnection? _pc;
   MediaStream? _local;
+  RTCRtpSender? _videoSender;
+  MediaStreamTrack? _camTrack;
+  MediaStream? _screen;
+  String? _localSdp;
+  String? _remoteSdp;
+  int _weakCount = 0;
+  int _goodCount = 0;
+  bool _autoPaused = false;
+  int? _lastLost;
+  int? _lastRecv;
   String? _cid;
   String? _offerSdp;
   Timer? _ringTimer;
@@ -211,22 +261,24 @@ class CallService {
   }
 
   /// الميكروفون (والكاميرا) + الاتصال بين الموبايلين.
+  // «مثالي» مش «إجباري»: الكاميرا بتاخد أقرب شي بتدعمه (إذا ما بتدعم ٦٠ إطار بتاخد ٣٠).
+  // 720p هي الأعلى، وWebRTC بينزّل لحاله إذا النت ضعف.
+  static const _camera = {
+    'facingMode': 'user',
+    'width': 1280,
+    'height': 720,
+    'frameRate': 60,
+  };
+
   Future<void> _setup(bool video) async {
     await _initRenderers();
     final local = await navigator.mediaDevices.getUserMedia({
       'audio': {'echoCancellation': true, 'noiseSuppression': true, 'autoGainControl': true},
-      'video': video
-          ? {
-              'facingMode': 'user',
-              // «مثالي» مش «إجباري»: الكاميرا بتاخد أقرب شي بتدعمه (إذا ما بتدعم ٦٠
-              // إطار بتاخد ٣٠). 720p هي الأعلى، وWebRTC بينزّل لحاله إذا النت ضعف.
-              'width': 1280,
-              'height': 720,
-              'frameRate': 60,
-            }
-          : false,
+      'video': video ? _camera : false,
     });
     _local = local;
+    final cams = local.getVideoTracks();
+    _camTrack = cams.isEmpty ? null : cams.first;
     localRenderer.srcObject = video ? local : null;
     final pc = await createPeerConnection({
       'iceServers': await _iceServers(),
@@ -240,17 +292,19 @@ class CallService {
     pc.onIceGatheringState = (g) {
       if (g == RTCIceGatheringState.RTCIceGatheringStateComplete && !gathered.isCompleted) gathered.complete();
     };
-    for (final t in local.getTracks()) {
+    for (final t in local.getAudioTracks()) {
       await pc.addTrack(t, local);
     }
+    // خط فيديو دايماً (حتى بالمكالمة الصوتية): لحتى نقدر نفتح الكاميرا أو نشارك
+    // الشاشة بنص المكالمة بدون ما نعيد الاتصال.
+    final tr = await pc.addTransceiver(
+      track: _camTrack,
+      kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
+      init: RTCRtpTransceiverInit(direction: TransceiverDirection.SendRecv, streams: [local]),
+    );
+    _videoSender = tr.sender;
     pc.onTrack = (e) {
-      if (e.streams.isNotEmpty) {
-        remoteRenderer.srcObject = e.streams.first;
-        if (e.track.kind == 'video') {
-          final s = state.value;
-          if (s != null) state.value = s.copy(remoteVideo: true);
-        }
-      }
+      if (e.streams.isNotEmpty) remoteRenderer.srcObject = e.streams.first;
     };
     pc.onConnectionState = (c) {
       final s = state.value;
@@ -260,6 +314,7 @@ class CallService {
           _lostTimer?.cancel();
           if (s.phase != CallPhase.active) {
             state.value = s.copy(phase: CallPhase.active, since: DateTime.now());
+            _callMode();
           }
           _watchRoute();
         case RTCPeerConnectionState.RTCPeerConnectionStateDisconnected:
@@ -277,7 +332,7 @@ class CallService {
       await Helper.setSpeakerphoneOn(video);
     } catch (_) {}
     final s = state.value;
-    if (s != null) state.value = s.copy(speaker: video);
+    if (s != null) state.value = s.copy(speaker: video, camOn: video, remoteCam: video);
   }
 
   /// منستنّى نجمع عناوين الشبكة (٣ ثواني بالكتير) لنبعتهن كلهن مع العرض/الجواب.
@@ -286,7 +341,44 @@ class CallService {
     final done = _gathered;
     if (done != null) await done.future.timeout(const Duration(seconds: 3), onTimeout: () {});
     final d = await pc.getLocalDescription();
-    return _tuneAudio(d?.sdp ?? '');
+    final sdp = _tuneAudio(d?.sdp ?? '');
+    _localSdp = sdp;
+    return sdp;
+  }
+
+  // ───────────── رموز التحقق (متل تيليغرام) ─────────────
+
+  static const _emojiSet = [
+    '🍎', '🍌', '🍇', '🍉', '🍒', '🍋', '🥝', '🍍', '🥕', '🌽', '🍄', '🌶️', '🥑', '🍞', '🧀', '🍕',
+    '🍩', '🍪', '🎂', '☕', '🍵', '🥛', '🍯', '🌵', '🌲', '🌻', '🌹', '🍁', '🍀', '🌙', '⭐', '☀️',
+    '⛅', '🌈', '❄️', '🔥', '💧', '🌊', '⚡', '🐱', '🐶', '🐭', '🐰', '🦊', '🐻', '🐼', '🐨', '🐯',
+    '🦁', '🐮', '🐷', '🐸', '🐵', '🐔', '🐧', '🐦', '🦉', '🐴', '🦄', '🐝', '🦋', '🐢', '🐬', '🐳',
+    '🐙', '🦀', '🐠', '⚽', '🏀', '🎾', '🎳', '🎯', '🎲', '🎸', '🎺', '🎻', '🥁', '🎨', '🎬', '🎧',
+    '📷', '💡', '🔑', '🔒', '🔔', '📌', '✏️', '📚', '📦', '🎁', '🎈', '🎉', '🏠', '🏰', '⛺', '🚗',
+    '🚲', '🚀', '✈️', '⛵', '🚂', '⏰', '⌛', '🧭', '🗺️', '⚓', '🔭', '🧲', '💎', '👑', '🎩', '👓',
+    '🧤', '🧣', '👟', '🎒', '☂️', '🕯️', '🪁', '🧩', '🪴', '🛎️', '🧸', '🪑', '🚪', '🛁', '🧽', '🍷',
+  ];
+
+  /// من بصمات DTLS عند الطرفين (من العرض والجواب). إذا حدا حط حالو بالنص، البصمات
+  /// بتختلف، والرموز بتختلف عند الطرفين.
+  Future<void> _makeEmojis() async {
+    final a = _localSdp;
+    final b = _remoteSdp;
+    if (a == null || b == null) return;
+    String fp(String sdp) => RegExp(r'a=fingerprint:(\S+ \S+)').firstMatch(sdp)?.group(1)?.toUpperCase() ?? '';
+    final both = [fp(a), fp(b)]..sort();
+    if (both.first.isEmpty) return;
+    Uint8List? h;
+    try {
+      h = await _media.invokeMethod<Uint8List>('sha256', {'data': Uint8List.fromList(utf8.encode(both.join('|')))});
+    } catch (_) {}
+    if (h == null || h.length < 8) return;
+    final out = <String>[];
+    for (var i = 0; i < 4; i++) {
+      out.add(_emojiSet[((h[i * 2] << 8) | h[i * 2 + 1]) % _emojiSet.length]);
+    }
+    final s = state.value;
+    if (s != null) state.value = s.copy(emojis: out);
   }
 
   /// منحط H.264 أول بقائمة ترميزات الفيديو. إذا الموبايل ما عنده مرمّز H.264
@@ -357,8 +449,18 @@ class CallService {
     final s = state.value;
     if (pc == null || s == null || s.phase == CallPhase.ended) return;
     bool? relay;
+    double? rtt;
+    double? outBps;
+    var lost = 0;
+    var recv = 0;
     try {
       final stats = await pc.getStats();
+      for (final r in stats) {
+        if (r.type == 'inbound-rtp' && '${r.values['kind'] ?? r.values['mediaType']}' == 'audio') {
+          lost += (r.values['packetsLost'] as num?)?.toInt() ?? 0;
+          recv += (r.values['packetsReceived'] as num?)?.toInt() ?? 0;
+        }
+      }
       final byId = {for (final r in stats) r.id: r};
       String? pairId;
       for (final r in stats) {
@@ -379,17 +481,64 @@ class CallService {
         }
       }
       if (pair != null) {
+        rtt = (pair.values['currentRoundTripTime'] as num?)?.toDouble();
+        outBps = (pair.values['availableOutgoingBitrate'] as num?)?.toDouble();
         final local = byId['${pair.values['localCandidateId']}'];
         final remote = byId['${pair.values['remoteCandidateId']}'];
         relay = '${local?.values['candidateType']}' == 'relay' || '${remote?.values['candidateType']}' == 'relay';
       }
     } catch (_) {}
+    // جودة الشبكة (خطوط الإشارة): من التأخير وضياع الصوت بآخر ٤ ثواني
+    var lossPct = 0.0;
+    if (_lastLost != null && _lastRecv != null) {
+      final dl = lost - _lastLost!;
+      final dr = recv - _lastRecv!;
+      if (dl + dr > 0) lossPct = dl * 100 / (dl + dr);
+    }
+    _lastLost = lost;
+    _lastRecv = recv;
+    final r = rtt ?? 0.1;
+    final bars = (r < 0.15 && lossPct < 2)
+        ? 4
+        : (r < 0.3 && lossPct < 5)
+            ? 3
+            : (r < 0.6 && lossPct < 10)
+                ? 2
+                : 1;
+    final cur = state.value;
+    if (cur != null && cur.bars != bars) state.value = cur.copy(bars: bars);
+    await _adaptToNetwork(outBps);
     if (relay == null) return;
     final now = state.value;
     if (now != null && now.relay != relay) state.value = now.copy(relay: relay);
     if (_appliedRelay != relay) {
       _appliedRelay = relay;
       await _applyQuality(relay);
+    }
+  }
+
+  /// النت ضعيف كتير (أقل من ١٢٠ كيلوبت لـ ٨ ثواني): منوقّف الفيديو مؤقتاً لحتى يضل
+  /// الصوت واضح (متل تيليغرام)، ومنرجّعه لحاله لما النت يتحسّن (فوق ٣٥٠ كيلوبت).
+  Future<void> _adaptToNetwork(double? outBps) async {
+    final s = state.value;
+    if (outBps == null || s == null || !s.camOn || s.sharing) return;
+    if (outBps < 120000) {
+      _weakCount++;
+      _goodCount = 0;
+    } else if (outBps > 350000) {
+      _goodCount++;
+      _weakCount = 0;
+    }
+    if (!_autoPaused && _weakCount >= 2) {
+      _autoPaused = true;
+      _camTrack?.enabled = false;
+      state.value = s.copy(weakVideo: true);
+      await _sendMedia();
+    } else if (_autoPaused && _goodCount >= 2) {
+      _autoPaused = false;
+      _camTrack?.enabled = true;
+      state.value = s.copy(weakVideo: false);
+      await _sendMedia();
     }
   }
 
@@ -524,9 +673,16 @@ class CallService {
         _ringTimer?.cancel();
         state.value = s.copy(phase: CallPhase.connecting);
         try {
-          await _pc?.setRemoteDescription(RTCSessionDescription(sig['sdp'] as String? ?? '', 'answer'));
+          _remoteSdp = sig['sdp'] as String? ?? '';
+          await _pc?.setRemoteDescription(RTCSessionDescription(_remoteSdp, 'answer'));
+          await _makeEmojis();
         } catch (_) {
           await _finish('تعذّر الاتصال', notify: true);
+        }
+      case 'media':
+        // الطرف التاني فتح/سكّر كاميرته أو مشاركة شاشته
+        if (_cid == cid && s != null && s.peer == from) {
+          state.value = s.copy(remoteCam: sig['cam'] == true, remoteScreen: sig['screen'] == true);
         }
       case 'busy':
         if (_cid == cid && s?.peer == from) await _finish('الخط مشغول', log: '📞 الخط مشغول');
@@ -574,6 +730,8 @@ class CallService {
       final answer = await _pc!.createAnswer({});
       await _pc!.setLocalDescription(answer);
       final sdp = await _gatheredSdp();
+      _remoteSdp = _offerSdp;
+      await _makeEmojis();
       final ok = await _send(s.peer, {'k': 'answer', 'cid': cid, 'sdp': sdp});
       if (!ok) await _finish('تعذّر الاتصال');
     } catch (_) {
@@ -615,20 +773,117 @@ class CallService {
     state.value = s.copy(speaker: !s.speaker);
   }
 
-  void toggleCamera() {
+  /// بنخبّر الطرف التاني شو عم نبعت (كاميرا/شاشة) لحتى يعرض الشي الصح.
+  Future<void> _sendMedia() async {
     final s = state.value;
-    if (s == null || !s.video) return;
-    for (final t in _local?.getVideoTracks() ?? const <MediaStreamTrack>[]) {
-      t.enabled = s.cameraOff;
+    final cid = _cid;
+    if (s == null || cid == null) return;
+    await _send(s.peer, {'k': 'media', 'cid': cid, 'cam': s.camOn && !s.weakVideo, 'screen': s.sharing});
+    await _callMode();
+  }
+
+  /// خدمة «مكالمة شغّالة» (لحتى ما يوقف الميكروفون/الكاميرا/الشاشة بالخلفية).
+  Future<void> _callMode() async {
+    final s = state.value;
+    try {
+      await _media.invokeMethod('callMode', {
+        'active': s != null && (s.phase == CallPhase.active || s.phase == CallPhase.connecting),
+        'video': s != null && (s.camOn || s.sharing || s.remoteVideo),
+        'sharing': s?.sharing ?? false,
+        'title': s?.title ?? 'رَسيل',
+      });
+    } catch (_) {}
+  }
+
+  /// تشغيل/إطفاء الكاميرا (حتى بالمكالمة الصوتية).
+  Future<void> toggleCamera() async {
+    final s = state.value;
+    if (s == null || s.sharing) return;
+    if (s.camOn) {
+      _camTrack?.enabled = false;
+      await _videoSender?.replaceTrack(null);
+      state.value = s.copy(camOn: false);
+    } else {
+      try {
+        if (_camTrack == null) {
+          final cam = await navigator.mediaDevices.getUserMedia({'audio': false, 'video': _camera});
+          _camTrack = cam.getVideoTracks().first;
+          await _local?.addTrack(_camTrack!);
+          localRenderer.srcObject = _local;
+        }
+        _camTrack!.enabled = true;
+        await _videoSender?.replaceTrack(_camTrack);
+        state.value = s.copy(camOn: true, weakVideo: false);
+        _autoPaused = false;
+        if (_appliedRelay != null) await _applyQuality(_appliedRelay!);
+      } catch (_) {
+        return;
+      }
     }
-    state.value = s.copy(cameraOff: !s.cameraOff);
+    await _sendMedia();
   }
 
   Future<void> switchCamera() async {
-    final tracks = _local?.getVideoTracks() ?? const <MediaStreamTrack>[];
-    if (tracks.isEmpty) return;
+    final t = _camTrack;
+    if (t == null) return;
     try {
-      await Helper.switchCamera(tracks.first);
+      await Helper.switchCamera(t);
+    } catch (_) {}
+  }
+
+  /// مشاركة الشاشة: موافقة أندرويد ← خدمة «تصوير الشاشة» ← بدل الكاميرا بنفس الخط.
+  Future<bool> toggleScreenShare() async {
+    final s = state.value;
+    if (s == null || s.phase != CallPhase.active) return false;
+    if (s.sharing) {
+      await _stopShare();
+      return true;
+    }
+    try {
+      final ok = await Helper.requestCapturePermission();
+      if (!ok) return false;
+      // أندرويد ١٤+: لازم الخدمة تشتغل قبل ما نبلّش نصوّر
+      state.value = s.copy(sharing: true);
+      await _callMode();
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      final screen = await navigator.mediaDevices.getDisplayMedia({
+        'audio': false,
+        'video': {'frameRate': 15},
+      });
+      _screen = screen;
+      final track = screen.getVideoTracks().first;
+      track.onEnded = () => _stopShare();
+      await _videoSender?.replaceTrack(track);
+      if (_appliedRelay != null) await _applyQuality(_appliedRelay!);
+      await _sendMedia();
+      return true;
+    } catch (_) {
+      final now = state.value;
+      if (now != null) state.value = now.copy(sharing: false);
+      await _callMode();
+      return false;
+    }
+  }
+
+  Future<void> _stopShare() async {
+    final s = state.value;
+    try {
+      for (final t in _screen?.getTracks() ?? const <MediaStreamTrack>[]) {
+        await t.stop();
+      }
+      await _screen?.dispose();
+    } catch (_) {}
+    _screen = null;
+    if (s == null) return;
+    await _videoSender?.replaceTrack(s.camOn ? _camTrack : null);
+    state.value = s.copy(sharing: false);
+    await _sendMedia();
+  }
+
+  /// نافذة صغيرة (متل تيليغرام): الفيديو بيكمّل والمستخدم بيستعمل غير تطبيقات.
+  Future<void> minimize() async {
+    try {
+      await _media.invokeMethod('pip');
     } catch (_) {}
   }
 
@@ -664,6 +919,7 @@ class CallService {
       if (state.value?.phase == CallPhase.ended) {
         state.value = null;
         _lockScreen(false);
+        _callMode();
       }
     });
   }
@@ -676,6 +932,22 @@ class CallService {
       await _local?.dispose();
     } catch (_) {}
     _local = null;
+    try {
+      for (final t in _screen?.getTracks() ?? const <MediaStreamTrack>[]) {
+        await t.stop();
+      }
+      await _screen?.dispose();
+    } catch (_) {}
+    _screen = null;
+    _camTrack = null;
+    _videoSender = null;
+    _localSdp = null;
+    _remoteSdp = null;
+    _weakCount = 0;
+    _goodCount = 0;
+    _autoPaused = false;
+    _lastLost = null;
+    _lastRecv = null;
     try {
       await _pc?.close();
     } catch (_) {}

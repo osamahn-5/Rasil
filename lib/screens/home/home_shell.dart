@@ -42,7 +42,7 @@ class _HomeShellState extends State<HomeShell> {
     if (_askedFullScreen) return;
     _askedFullScreen = true;
     if (await RasilPush.fullScreenOk()) {
-      await _checkOverlay();
+      await _checkLockPerm();
       return;
     }
     if (!mounted) return;
@@ -62,24 +62,28 @@ class _HomeShellState extends State<HomeShell> {
     if (go == true) await RasilPush.openFullScreenSettings();
   }
 
-  /// «الظهور فوق التطبيقات»: من دونه، بعض الموبايلات بتبيّن المكالمة كإشعار بس.
-  Future<void> _checkOverlay() async {
-    if (await RasilPush.overlayOk() || !mounted) return;
+  /// هواتف Xiaomi/realme/OPPO/vivo: إذن «العرض على شاشة القفل» (مرة وحدة).
+  Future<void> _checkLockPerm() async {
+    if (!await RasilPush.lockPermNeeded() || !mounted) return;
     final go = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('شاشة المكالمات الواردة'),
         content: const Text(
-          'حتى تظهر شاشة المكالمة وهاتفك مقفل، اسمح لرَسيل «بالظهور فوق التطبيقات». '
-          'في بعض الهواتف (مثل realme وOPPO وXiaomi) فعّل أيضاً «العرض على شاشة القفل» من أذونات التطبيق.',
+          'هاتفك يحتاج إذناً إضافياً لتظهر المكالمة الواردة وهو مقفل. '
+          'سنفتح لك صفحة أذونات رَسيل: فعّل «العرض على شاشة القفل» (و«النوافذ المنبثقة» إن وُجدت).',
         ),
         actions: [
           TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('لاحقاً')),
-          TextButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('السماح')),
+          TextButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('فتح الأذونات')),
         ],
       ),
     );
-    if (go == true) await RasilPush.openOverlaySettings();
+    if (go == true) {
+      await RasilPush.openLockPermission();
+    } else {
+      await RasilPush.lockPermLater();
+    }
   }
 
   /// فتح محادثة من إشعار: منرجع للشاشة الرئيسية ومنفتحها.

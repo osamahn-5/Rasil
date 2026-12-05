@@ -416,21 +416,7 @@ object Push {
             ctx.getSystemService(NotificationManager::class.java)?.notify(CALL_NOTIFY_ID, b.build())
         } catch (_: SecurityException) {
         }
-        // بعض الموبايلات (realme/OPPO/Xiaomi…) بتحوّل «الشاشة الكاملة» لإشعار عادي.
-        // إذا المستخدم سمح «بالظهور فوق التطبيقات»، منفتح شاشة المكالمة مباشرة.
-        if (Build.VERSION.SDK_INT < 23 || android.provider.Settings.canDrawOverlays(ctx)) {
-            try {
-                ctx.startActivity(
-                    Intent(ctx, IncomingCallActivity::class.java)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
-                        .putExtra("from", from)
-                        .putExtra("cid", cid)
-                        .putExtra("video", video)
-                        .putExtra("name", name),
-                )
-            } catch (_: Exception) {
-            }
-        }
+
     }
 
     fun cancelCall(ctx: Context) {

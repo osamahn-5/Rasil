@@ -297,11 +297,11 @@ class CallService {
     }
     // خط فيديو دايماً (حتى بالمكالمة الصوتية): لحتى نقدر نفتح الكاميرا أو نشارك
     // الشاشة بنص المكالمة بدون ما نعيد الاتصال.
-    final tr = await pc.addTransceiver(
-      track: _camTrack,
-      kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
-      init: RTCRtpTransceiverInit(direction: TransceiverDirection.SendRecv, streams: [local]),
-    );
+    final init = RTCRtpTransceiverInit(direction: TransceiverDirection.SendRecv, streams: [local]);
+    final cam = _camTrack;
+    final tr = cam != null
+        ? await pc.addTransceiver(track: cam, kind: RTCRtpMediaType.RTCRtpMediaTypeVideo, init: init)
+        : await pc.addTransceiver(kind: RTCRtpMediaType.RTCRtpMediaTypeVideo, init: init);
     _videoSender = tr.sender;
     pc.onTrack = (e) {
       if (e.streams.isNotEmpty) remoteRenderer.srcObject = e.streams.first;

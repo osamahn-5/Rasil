@@ -32,6 +32,30 @@ class _HomeShellState extends State<HomeShell> {
     Messenger.instance.start();
     // الإشعارات (١.٧): تحديث الشاشة، وفتح المحادثة لما ينضغط الإشعار
     RasilPush.start(onChanged: Messenger.instance.refresh, onOpen: _openChat);
+    // الدفعة ٣: أندرويد ١٤+ ممكن يمنع المكالمة تضوّي الشاشة: منطلب الإذن مرة
+    WidgetsBinding.instance.addPostFrameCallback((_) => _checkFullScreen());
+  }
+
+  static bool _askedFullScreen = false;
+
+  Future<void> _checkFullScreen() async {
+    if (_askedFullScreen) return;
+    _askedFullScreen = true;
+    if (await RasilPush.fullScreenOk() || !mounted) return;
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('السماح بشاشة المكالمات'),
+        content: const Text(
+          'حتى تضيء الشاشة وتظهر المكالمة الواردة وهاتفك مقفل، اسمح لرَسيل بعرض الإشعارات بملء الشاشة.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('لاحقاً')),
+          TextButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('فتح الإعدادات')),
+        ],
+      ),
+    );
+    if (go == true) await RasilPush.openFullScreenSettings();
   }
 
   /// فتح محادثة من إشعار: منرجع للشاشة الرئيسية ومنفتحها.

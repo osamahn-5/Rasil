@@ -28,6 +28,15 @@ class RasilPush {
       if (call.method == 'open' && call.arguments is String) onOpen(call.arguments as String);
       // الدفعة ٣: ضغط على إشعار مكالمة والتطبيق شغّال
       if (call.method == 'call') await _pendingCall();
+      // المتصل لغى والتطبيق بالخلفية: Kotlin وقّف الرنين، وفلاتر بتسكّر الشاشة
+      if (call.method == 'callSignal' && call.arguments is String) {
+        try {
+          final c = jsonDecode(call.arguments as String);
+          if (c is Map && c['from'] is String && c['sig'] is Map) {
+            await CallService.instance.onSignal(c['from'] as String, Map<String, dynamic>.from(c['sig'] as Map));
+          }
+        } catch (_) {}
+      }
       return null;
     });
     // التطبيق انفتح من إشعار مكالمة
@@ -54,6 +63,21 @@ class RasilPush {
         Map<String, dynamic>.from(sig),
         accept: m['action'] == 'accept',
       );
+    } catch (_) {}
+  }
+
+  /// أندرويد ١٤ وأحدث: هل مسموح للمكالمة تضوّي الشاشة وتفتح فوق القفل؟
+  static Future<bool> fullScreenOk() async {
+    try {
+      return await _ch.invokeMethod<bool>('fullScreenOk') ?? true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  static Future<void> openFullScreenSettings() async {
+    try {
+      await _ch.invokeMethod('fullScreenSettings');
     } catch (_) {}
   }
 

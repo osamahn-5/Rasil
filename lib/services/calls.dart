@@ -27,6 +27,7 @@ class CallState {
     this.speaker = false,
     this.cameraOff = false,
     this.remoteVideo = false,
+    this.relay,
     this.note,
   });
 
@@ -42,6 +43,10 @@ class CallState {
   final bool cameraOff;
   final bool remoteVideo;
 
+  /// الطريق: null = لسا ما عرفنا، false = مباشر بين الموبايلين (WebRTC، مجاني)،
+  /// true = عبر خادم TURN (من باقة كلاود فلير).
+  final bool? relay;
+
   /// سبب الانتهاء (للعرض).
   final String? note;
 
@@ -52,6 +57,7 @@ class CallState {
     bool? speaker,
     bool? cameraOff,
     bool? remoteVideo,
+    bool? relay,
     String? note,
   }) =>
       CallState(
@@ -64,6 +70,7 @@ class CallState {
         speaker: speaker ?? this.speaker,
         cameraOff: cameraOff ?? this.cameraOff,
         remoteVideo: remoteVideo ?? this.remoteVideo,
+        relay: relay ?? this.relay,
         note: note ?? this.note,
       );
 }
@@ -102,6 +109,7 @@ class CallService {
   String? _offerSdp;
   Timer? _ringTimer;
   Timer? _lostTimer;
+  Timer? _statsTimer;
   List<Map<String, dynamic>>? _ice;
   Completer<void>? _gathered;
   DateTime? _iceAt;
@@ -210,9 +218,10 @@ class CallService {
       'video': video
           ? {
               'facingMode': 'user',
-              'width': 640,
-              'height': 480,
-              'frameRate': 24,
+              // أعلى جودة بنبلّش فيها، وWebRTC بينزّلها لحاله إذا النت ضعف
+              'width': 1280,
+              'height': 720,
+              'frameRate': 30,
             }
           : false,
     });
@@ -251,6 +260,7 @@ class CallService {
           if (s.phase != CallPhase.active) {
             state.value = s.copy(phase: CallPhase.active, since: DateTime.now());
           }
+          _watchRoute();
         case RTCPeerConnectionState.RTCPeerConnectionStateDisconnected:
           // ممكن يرجع لحاله (تبدّلت الشبكة): منستنّى شوي
           _lostTimer?.cancel();
@@ -275,7 +285,115 @@ class CallService {
     final done = _gathered;
     if (done != null) await done.future.timeout(const Duration(seconds: 3), onTimeout: () {});
     final d = await pc.getLocalDescription();
-    return d?.sdp ?? '';
+    return _tuneAudio(d?.sdp ?? '');
+  }
+
+  /// صوت Opus بأفضل جودة للمكالمات: لحد ٤٠ كيلوبت، مع تصحيح الأخطاء (FEC) لما
+  /// النت يقطّع. هالإعداد بيقول للطرف التاني كيف يبعتلي.
+  static String _tuneAudio(String sdp) {
+    final m = RegExp(r'a=rtpmap:(\d+) opus/48000', caseSensitive: false).firstMatch(sdp);
+    if (m == null) return sdp;
+    final pt = m.group(1)!;
+    final lines = sdp.split('\r\n');
+    for (var i = 0; i < lines.length; i++) {
+      if (lines[i].startsWith('a=fmtp:$pt ')) {
+        final params = <String, String>{};
+        for (final kv in lines[i].substring('a=fmtp:$pt '.length).split(';')) {
+          final p = kv.trim();
+          if (p.isEmpty) continue;
+          final eq = p.indexOf('=');
+          if (eq > 0) params[p.substring(0, eq)] = p.substring(eq + 1);
+        }
+        params['useinbandfec'] = '1';
+        params['maxaveragebitrate'] = '40000';
+        params['stereo'] = '0';
+        lines[i] = 'a=fmtp:$pt ${params.entries.map((e) => '${e.key}=${e.value}').join(';')}';
+      }
+    }
+    return lines.join('\r\n');
+  }
+
+  // ───────────── الطريق (مباشر أو TURN) والجودة ─────────────
+
+  /// كل ٤ ثواني منشوف المكالمة ماشية مباشرة ولا عبر TURN، ومنظبط الجودة:
+  /// - مباشر (مجاني): فيديو لحد 720p و٣٠ إطار و٢٫٥ ميغابت، وWebRTC بيخفّف ويقوّي لحاله
+  ///   حسب سرعة النت.
+  /// - عبر TURN (من الباقة): الصوت متل ما هو (أهم شي)، والفيديو لحد ٤٥٠ كيلوبت
+  ///   و٢٠ إطار (حوالي 480p)، يعني تقريباً ٣٥ ميغا لكل ١٠ دقايق بكل اتجاه.
+  void _watchRoute() {
+    _statsTimer?.cancel();
+    _checkRoute();
+    _statsTimer = Timer.periodic(const Duration(seconds: 4), (_) => _checkRoute());
+  }
+
+  bool? _appliedRelay;
+
+  Future<void> _checkRoute() async {
+    final pc = _pc;
+    final s = state.value;
+    if (pc == null || s == null || s.phase == CallPhase.ended) return;
+    bool? relay;
+    try {
+      final stats = await pc.getStats();
+      final byId = {for (final r in stats) r.id: r};
+      String? pairId;
+      for (final r in stats) {
+        if (r.type == 'transport' && r.values['selectedCandidatePairId'] is String) {
+          pairId = r.values['selectedCandidatePairId'] as String;
+        }
+      }
+      StatsReport? pair = pairId == null ? null : byId[pairId];
+      if (pair == null) {
+        for (final r in stats) {
+          final v = r.values;
+          if (r.type == 'candidate-pair' &&
+              '${v['state']}' == 'succeeded' &&
+              ('${v['nominated']}' == 'true' || '${v['selected']}' == 'true')) {
+            pair = r;
+            break;
+          }
+        }
+      }
+      if (pair != null) {
+        final local = byId['${pair.values['localCandidateId']}'];
+        final remote = byId['${pair.values['remoteCandidateId']}'];
+        relay = '${local?.values['candidateType']}' == 'relay' || '${remote?.values['candidateType']}' == 'relay';
+      }
+    } catch (_) {}
+    if (relay == null) return;
+    final now = state.value;
+    if (now != null && now.relay != relay) state.value = now.copy(relay: relay);
+    if (_appliedRelay != relay) {
+      _appliedRelay = relay;
+      await _applyQuality(relay);
+    }
+  }
+
+  Future<void> _applyQuality(bool relay) async {
+    final pc = _pc;
+    if (pc == null) return;
+    try {
+      for (final sender in await pc.getSenders()) {
+        final kind = sender.track?.kind;
+        if (kind == null) continue;
+        final p = sender.parameters;
+        final enc = p.encodings;
+        if (enc == null || enc.isEmpty) continue;
+        for (final e in enc) {
+          if (kind == 'audio') {
+            // الصوت دايماً بأفضل جودة وأعلى أولوية
+            e.maxBitrate = 48000;
+            e.priority = RTCPriorityType.high;
+          } else {
+            e.maxBitrate = relay ? 450000 : 2500000;
+            e.maxFramerate = relay ? 20 : 30;
+            e.scaleResolutionDownBy = relay ? 1.5 : 1.0;
+            e.priority = RTCPriorityType.low;
+          }
+        }
+        await sender.setParameters(p);
+      }
+    } catch (_) {}
   }
 
   void _openScreen() {
@@ -493,6 +611,8 @@ class CallService {
     _cid = null;
     _ringTimer?.cancel();
     _lostTimer?.cancel();
+    _statsTimer?.cancel();
+    _appliedRelay = null;
     await _ring(false);
     if (notify && cid != null) {
       await _send(s.peer, {'k': 'end', 'cid': cid, 'why': 'failed'}, end: true);

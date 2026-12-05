@@ -116,6 +116,33 @@ class MainActivity : FlutterActivity() {
     private var pushChannel: MethodChannel? = null
     private var pendingCallAction: String? = null
 
+    /** شاشة المكالمة فوق قفل الشاشة، وبتضوّي الشاشة (كل نسخ أندرويد). */
+    private fun overLock(on: Boolean) {
+        if (Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(on)
+            setTurnScreenOn(on)
+        } else {
+            @Suppress("DEPRECATION")
+            val flags = android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            if (on) window.addFlags(flags) else window.clearFlags(flags)
+        }
+        if (on) {
+            // بعض الموبايلات القديمة ما بتضوّي الشاشة إلا بقفل «إيقاظ» قصير
+            try {
+                val pm = getSystemService(POWER_SERVICE) as android.os.PowerManager
+                if (!pm.isInteractive) {
+                    @Suppress("DEPRECATION")
+                    pm.newWakeLock(
+                        android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                        "rasil:call",
+                    ).acquire(5_000)
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     private fun peerFrom(intent: Intent?): String? =
         intent?.getStringExtra("peer")?.takeIf { Regex("^[0-9a-f-]{36}$").matches(it) }
 
@@ -124,10 +151,7 @@ class MainActivity : FlutterActivity() {
         intent.getStringExtra("call")?.let { action ->
             intent.removeExtra("call")
             pendingCallAction = action
-            if (Build.VERSION.SDK_INT >= 27) {
-                setShowWhenLocked(true)
-                setTurnScreenOn(true)
-            }
+            overLock(true)
             pushChannel?.invokeMethod("call", action)
             return
         }
@@ -309,16 +333,33 @@ class MainActivity : FlutterActivity() {
             intent.removeExtra("call")
             pendingCallAction = action
             // المكالمة بتطلع فوق قفل الشاشة (وبعد المكالمة فلاتر بترجّعها)
-            if (Build.VERSION.SDK_INT >= 27) {
-                setShowWhenLocked(true)
-                setTurnScreenOn(true)
-            }
+            overLock(true)
         }
         val push = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.rasil/push")
         pushChannel = push
         push.setMethodCallHandler { call, result ->
             when (call.method) {
                 "token" -> Push.token { t -> runOnUiThread { result.success(t) } }
+                // أندرويد ١٤+: إذن «شاشة كاملة» للمكالمات (بيضوّي الشاشة ويفتح المكالمة)
+                "fullScreenOk" -> {
+                    val ok = if (Build.VERSION.SDK_INT >= 34) {
+                        getSystemService(android.app.NotificationManager::class.java)?.canUseFullScreenIntent() ?: true
+                    } else {
+                        true
+                    }
+                    result.success(ok)
+                }
+                "fullScreenSettings" -> {
+                    try {
+                        if (Build.VERSION.SDK_INT >= 34) {
+                            startActivity(
+                                Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:$packageName")),
+                            )
+                        }
+                    } catch (_: Exception) {
+                    }
+                    result.success(true)
+                }
                 // الدفعة ٣: مكالمة واصلة بالخلفية (من إشعار المكالمة)
                 "pendingCall" -> {
                     Push.cancelCall(applicationContext)
@@ -337,6 +378,14 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
                 else -> result.notImplemented()
+            }
+        }
+        Push.onCallSignal = { json ->
+            runOnUiThread {
+                try {
+                    push.invokeMethod("callSignal", json)
+                } catch (_: Exception) {
+                }
             }
         }
         Push.onChanged = {
@@ -387,10 +436,7 @@ class MainActivity : FlutterActivity() {
                     }
                     "callScreen" -> {
                         val on = call.argument<Boolean>("on") ?: false
-                        if (Build.VERSION.SDK_INT >= 27) {
-                            setShowWhenLocked(on)
-                            setTurnScreenOn(on)
-                        }
+                        overLock(on)
                         if (on) {
                             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                         } else {
@@ -529,6 +575,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         Push.onChanged = null
+        Push.onCallSignal = null
         pushChannel = null
         worker.shutdown()
         super.onDestroy()

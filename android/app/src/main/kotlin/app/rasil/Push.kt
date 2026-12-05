@@ -272,6 +272,10 @@ object Push {
     private const val CALL_NOTIFY_ID = 7_000_001
     private const val RING_MS = 45_000L
 
+    /** إشارة مكالمة وصلت بالخلفية وفلاتر شغّالة (مثلاً المتصل لغى): منوصّلها إلها. */
+    @Volatile
+    var onCallSignal: ((String) -> Unit)? = null
+
     /** آخر عرض مكالمة واصل بالخلفية (فلاتر بتاخده لما تفتح). */
     @Volatile
     private var pendingCall: Pair<String, Long>? = null
@@ -329,6 +333,26 @@ object Push {
         val sig = try {
             JSONObject(plain)
         } catch (_: Exception) {
+            return
+        }
+        if (sig.optString("k") == "end") {
+            // المتصل لغى قبل ما نرد: منوقّف الرنين ومنشيل الإشعار فوراً
+            val pend = pendingCall
+            val wasRinging = pend != null && try {
+                JSONObject(pend.first).optJSONObject("sig")?.optString("cid") == sig.optString("cid")
+            } catch (_: Exception) {
+                false
+            }
+            pendingCall = null
+            cancelCall(ctx)
+            Media.ring(ctx, false)
+            onCallSignal?.invoke(JSONObject().put("from", from).put("sig", sig).toString())
+            if (wasRinging) {
+                try {
+                    Chat.addCallLog(ctx, from, "📞 مكالمة فائتة")
+                } catch (_: Exception) {
+                }
+            }
             return
         }
         if (sig.optString("k") != "offer") return

@@ -113,6 +113,32 @@ class _CallScreenState extends State<CallScreen> {
                     objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
                   ),
                 ),
+        // نقطة الطريق فوق يمين الشاشة: زرقا = مباشر بين الموبايلين (مجاني)،
+        // حمرا = عبر خادم TURN (من باقة كلاود فلير)
+        if (s.relay != null && s.phase == CallPhase.active)
+          Positioned(
+            top: MediaQuery.paddingOf(context).top + 12,
+            right: 16,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  s.relay! ? 'عبر الخادم' : 'مباشر',
+                  style: const TextStyle(color: Colors.white70, fontSize: 11),
+                ),
+                const SizedBox(width: 6),
+                Container(
+                  width: 12,
+                  height: 12,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: s.relay! ? const Color(0xFFE53935) : const Color(0xFF2F7BFF),
+                    boxShadow: const [BoxShadow(color: Colors.black45, blurRadius: 4)],
+                  ),
+                ),
+              ],
+            ),
+          ),
         SafeArea(
           child: Column(
             children: [

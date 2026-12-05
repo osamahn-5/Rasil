@@ -527,7 +527,6 @@ export class Mailbox extends DurableObject {
     if (!UUID_RE.test(from)) return { ok: false, error: 'bad_from' };
     // محظور أو مش من جهات اتصالي: ما بترن (والمتصل ما بيعرف ليش)
     if (this.#peerState(from) !== PEER_ALLOWED) return { ok: true };
-    if (f.end) this.#delMeta('ring');
     const ws = this.#liveSocket();
     if (ws) {
       try {
@@ -537,8 +536,9 @@ export class Mailbox extends DurableObject {
         // الاتصال مات: منكمّل كأنو مش متصل
       }
     }
-    if (f.ring) {
-      // مش متصل: منحفظ الرنّة ومنصحّيه (بدون حد الدقيقة تبع الرسائل)
+    if (f.ring || f.end) {
+      // مش متصل: منحفظ الرنّة (أو إنهاءها، ليوقف الرنين عنده) ومنصحّيه
+      // (بدون حد الدقيقة تبع الرسائل)
       this.#setMeta('ring', JSON.stringify({ from, body: f.body, at: Date.now() }));
       const token = this.#getMeta('push_token');
       if (token && this.env.FCM_SERVICE_ACCOUNT) {

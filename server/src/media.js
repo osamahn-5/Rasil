@@ -7,7 +7,7 @@
 // 4. الطرف التاني بينزّله (GET)، بيفكّه عنده، وبيمسحه من هون (DELETE).
 //    إذا ما حدا نزّله، R2 بيمسحه لحاله بعد ٣٠ يوم (قاعدة بالمخزن نفسه).
 //
-// PUT    /v1/media/{id}?to={account}   الجسم: الملف المشفّر (٢٥ ميغا بالكتير)
+// PUT    /v1/media/{id}?to={account}   الجسم: الملف المشفّر (١٠٠ ميغا بالكتير)
 // GET    /v1/media/{id}                بس للمرسل والمستلم
 // DELETE /v1/media/{id}                بس للمرسل والمستلم
 //
@@ -23,7 +23,7 @@ import { fail, json } from './register.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const ANY_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const MAX_BYTES = 25 * 1024 * 1024;
+const MAX_BYTES = 100 * 1024 * 1024; // صور وفيديو بدقتها الأصلية
 
 export async function media(request, env, id) {
   if (!env.MEDIA) return fail('media_off', 503);

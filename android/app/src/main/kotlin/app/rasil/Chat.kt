@@ -67,7 +67,7 @@ object Chat {
     // الدفعة ٢: الوسائط
     private val MEDIA_KINDS = setOf("image", "video", "voice")
     private const val MAX_THUMB = 12_000
-    private const val MAX_MEDIA = 25L * 1024 * 1024
+    private const val MAX_MEDIA = 100L * 1024 * 1024
     private val v4Re = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
     const val M_REMOTE = 0 // عند السيرفر، لسا ما نزل
     const val M_SENDING = 1 // عم ينرفع (أو انقطع بالنص)

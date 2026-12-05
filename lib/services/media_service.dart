@@ -90,7 +90,7 @@ class MediaService {
       return m == null ? null : PreparedMedia(m);
     } on PlatformException catch (e) {
       throw ChatError(e.message ?? 'failed', switch (e.message) {
-        'too_long' => 'الفيديو أطول من ٣ دقائق.',
+        'too_long' => 'الفيديو أطول من ٥ دقائق.',
         'too_big' => 'الملف كبير جداً بعد الضغط.',
         'no_app' => 'لا يوجد تطبيق كاميرا أو معرض.',
         'permission' => 'اسمح لرَسيل باستخدام الكاميرا، ثم أعد المحاولة.',

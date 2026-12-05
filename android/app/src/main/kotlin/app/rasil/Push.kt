@@ -376,6 +376,18 @@ object Push {
                 .putExtra("call", action),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        // شاشة «مكالمة واردة» الأصلية: بتطلع فوق القفل فوراً (حتى مع كلمة سر)
+        val incoming = PendingIntent.getActivity(
+            ctx,
+            75,
+            Intent(ctx, IncomingCallActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
+                .putExtra("from", from)
+                .putExtra("cid", cid)
+                .putExtra("video", video)
+                .putExtra("name", name),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
         val decline = PendingIntent.getBroadcast(
             ctx,
             73,
@@ -395,8 +407,8 @@ object Push {
             .setCategory(android.app.Notification.CATEGORY_CALL)
             .setOngoing(true)
             .setAutoCancel(true)
-            .setContentIntent(open("open", 71))
-            .setFullScreenIntent(open("open", 72), true)
+            .setContentIntent(incoming)
+            .setFullScreenIntent(incoming, true)
             .addAction(android.app.Notification.Action.Builder(null, "رفض", decline).build())
             .addAction(android.app.Notification.Action.Builder(null, "رد", open("accept", 74)).build())
         if (Build.VERSION.SDK_INT >= 26) b.setTimeoutAfter(RING_MS)
@@ -407,6 +419,7 @@ object Push {
     }
 
     fun cancelCall(ctx: Context) {
+        IncomingCallActivity.close()
         try {
             ctx.getSystemService(NotificationManager::class.java)?.cancel(CALL_NOTIFY_ID)
         } catch (_: Exception) {

@@ -161,6 +161,12 @@ class MainActivity : FlutterActivity() {
         pushChannel?.invokeMethod("open", peer)
     }
 
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        super.onCreate(savedInstanceState)
+        // جاي من «رد» على مكالمة والموبايل مقفول: منطلع فوق القفل من أول لحظة
+        if (intent?.getStringExtra("call") != null) overLock(true)
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.rasil/crypto")

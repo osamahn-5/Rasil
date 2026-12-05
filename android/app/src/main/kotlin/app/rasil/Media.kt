@@ -16,12 +16,10 @@ import android.os.SystemClock
 import android.util.Base64
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
-import androidx.media3.effect.Presentation
 import androidx.media3.transformer.AudioEncoderSettings
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
-import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
@@ -34,10 +32,12 @@ import java.util.UUID
 /**
  * تجهيز الوسائط قبل التشفير (الدفعة ٢): الضغط، الصورة المصغّرة، والمدة.
  *
- * - الصورة: أطول ضلع ١٦٠٠ بكسل، JPEG جودة ٧٨ (حوالي ٢٠٠ كيلو). إعادة الترميز بتشيل
- *   كل البيانات المخفية بالصورة (متل مكان التصوير GPS) — حماية للخصوصية.
- * - الفيديو: أقصر ضلع ٥٤٠ بكسل، H.264 بـ ٩٠٠ كيلوبت + صوت AAC ٦٤ كيلوبت
- *   (حوالي ٧ ميغا للدقيقة، مناسب للنت البطيء). ٣ دقايق بالكتير.
+ * - الصورة: بدقتها الأصلية (لحد ١٦ ميغابكسل، أكبر من هيك بتنزل لـ ١٦ حتى ما يعلق
+ *   الموبايل)، JPEG جودة ٨٢. إعادة الترميز بتشيل كل البيانات المخفية بالصورة
+ *   (متل مكان التصوير GPS) — حماية للخصوصية.
+ * - الفيديو: بدقته وإطاراته الأصلية، H.264 بمعدّل محسوب حسب الدقة (حوالي ٠٫٠٦ بت
+ *   لكل بكسل، بين ١٫٢ و٨ ميغابت) + صوت AAC ٩٦ كيلوبت. ٥ دقايق بالكتير، والمعدّل بينزل
+ *   لحاله إذا لازم ليضل الملف تحت ٩٥ ميغا.
  * - الصوت: AAC أحادي ٣٢ كيلوبت (حوالي ٢٤٠ كيلو للدقيقة، صوت واضح). ١٥ دقيقة بالكتير.
  * - صورة مصغّرة صغيرة كتير (حوالي ٢-٤ كيلو) بتروح جوّا الرسالة المشفّرة،
  *   فالطرف التاني بيشوف شكل الصورة/الفيديو فوراً قبل التنزيل.
@@ -45,10 +45,10 @@ import java.util.UUID
 @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
 object Media {
 
-    const val MAX_IMAGE_SIDE = 1600
-    const val MAX_VIDEO_MS = 3 * 60 * 1000L
+    const val MAX_PIXELS = 16_000_000L
+    const val MAX_VIDEO_MS = 5 * 60 * 1000L
     const val MAX_VOICE_MS = 15 * 60 * 1000L
-    const val MAX_FILE = 24L * 1024 * 1024
+    const val MAX_FILE = 95L * 1024 * 1024
 
     fun prepDir(ctx: Context) = File(ctx.cacheDir, "prep").apply { mkdirs() }
     fun playDir(ctx: Context) = File(ctx.cacheDir, "play").apply { mkdirs() }
@@ -96,17 +96,18 @@ object Media {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         require(bounds.outWidth > 0 && bounds.outHeight > 0) { "bad_image" }
+        // الدقة الأصلية، إلا إذا الصورة أكبر من ١٦ ميغابكسل
         var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_IMAGE_SIDE) sample *= 2
+        while (bounds.outWidth.toLong() * bounds.outHeight / ((sample * 2L) * (sample * 2L)) >= MAX_PIXELS) sample *= 2
         var bmp = cr.openInputStream(uri)?.use {
             BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
         } ?: throw IllegalArgumentException("bad_image")
-        val longSide = maxOf(bmp.width, bmp.height)
+        val pixels = bmp.width.toLong() * bmp.height
         val rot = orientation(ctx, uri)
-        if (longSide > MAX_IMAGE_SIDE || rot != 0) {
+        if (pixels > MAX_PIXELS || rot != 0) {
             val m = Matrix()
-            if (longSide > MAX_IMAGE_SIDE) {
-                val s = MAX_IMAGE_SIDE.toFloat() / longSide
+            if (pixels > MAX_PIXELS) {
+                val s = kotlin.math.sqrt(MAX_PIXELS.toDouble() / pixels).toFloat()
                 m.postScale(s, s)
             }
             if (rot != 0) m.postRotate(rot.toFloat())
@@ -115,7 +116,7 @@ object Media {
             bmp = t
         }
         val out = File(prepDir(ctx), UUID.randomUUID().toString() + ".jpg")
-        FileOutputStream(out).use { bmp.compress(Bitmap.CompressFormat.JPEG, 78, it) }
+        FileOutputStream(out).use { bmp.compress(Bitmap.CompressFormat.JPEG, 82, it) }
         val thumb = thumbOf(bmp)
         val w = bmp.width
         val h = bmp.height
@@ -126,14 +127,20 @@ object Media {
         )
     }
 
-    /** مدة الفيديو وصورته المصغّرة. */
-    private fun videoInfo(ctx: Context, uri: Uri): Pair<Long, String?>? {
+    private class VideoInfo(val dur: Long, val thumb: String?, val w: Int, val h: Int, val fps: Float)
+
+    /** مدة الفيديو، صورته المصغّرة، دقته وإطاراته. */
+    private fun videoInfo(ctx: Context, uri: Uri): VideoInfo? {
         val mmr = MediaMetadataRetriever()
         return try {
             mmr.setDataSource(ctx, uri)
             val d = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
             val t = mmr.getFrameAtTime(0)?.let { f -> thumbOf(f).also { f.recycle() } }
-            d to t
+            val w = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1280
+            val h = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 720
+            val fps = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toFloatOrNull()
+                ?.takeIf { it in 1f..240f } ?: 30f
+            VideoInfo(d, t, w, h, fps)
         } catch (e: Exception) {
             null
         } finally {
@@ -147,16 +154,20 @@ object Media {
     /** فيديو ← H.264 مضغوط (على الخيط الرئيسي، بالخلفية). done(نتيجة، أو خطأ). */
     fun prepareVideo(ctx: Context, uri: Uri, done: (Map<String, Any?>?, String?) -> Unit) {
         val info = videoInfo(ctx, uri) ?: return done(null, "bad_video")
-        val dur = info.first
-        val thumb = info.second
+        val dur = info.dur
+        val thumb = info.thumb
+        // معدّل حسب الدقة الأصلية (~٠٫٠٦ بت/بكسل)، وبينزل إذا لازم ليضل الملف تحت الحد
+        val wanted = (info.w.toLong() * info.h * minOf(info.fps, 60f) * 0.06).toLong().coerceIn(1_200_000L, 8_000_000L)
+        val budget = ((MAX_FILE * 8 * 0.9) / maxOf(dur / 1000.0, 1.0) - 96_000).toLong()
+        val videoBitrate = minOf(wanted, budget).coerceAtLeast(600_000L).toInt()
         if (dur <= 0) return done(null, "bad_video")
         if (dur > MAX_VIDEO_MS + 1000) return done(null, "too_long")
         val out = File(prepDir(ctx), UUID.randomUUID().toString() + ".mp4")
         Handler(Looper.getMainLooper()).post {
             try {
                 val encoders = DefaultEncoderFactory.Builder(ctx.applicationContext)
-                    .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(900_000).build())
-                    .setRequestedAudioEncoderSettings(AudioEncoderSettings.Builder().setBitrate(64_000).build())
+                    .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(videoBitrate).build())
+                    .setRequestedAudioEncoderSettings(AudioEncoderSettings.Builder().setBitrate(96_000).build())
                     .build()
                 val transformer = Transformer.Builder(ctx.applicationContext)
                     .setVideoMimeType(MimeTypes.VIDEO_H264)
@@ -189,9 +200,8 @@ object Media {
                         }
                     })
                     .build()
-                val item = EditedMediaItem.Builder(MediaItem.fromUri(uri))
-                    .setEffects(Effects(listOf(), listOf(Presentation.createForShortSide(540))))
-                    .build()
+                // بدون تصغير: الدقة والإطارات الأصلية
+                val item = EditedMediaItem.Builder(MediaItem.fromUri(uri)).build()
                 transformer.start(item, out.absolutePath)
             } catch (e: Exception) {
                 out.delete()

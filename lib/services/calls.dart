@@ -218,10 +218,11 @@ class CallService {
       'video': video
           ? {
               'facingMode': 'user',
-              // أعلى جودة بنبلّش فيها، وWebRTC بينزّلها لحاله إذا النت ضعف
+              // «مثالي» مش «إجباري»: الكاميرا بتاخد أقرب شي بتدعمه (إذا ما بتدعم ٦٠
+              // إطار بتاخد ٣٠). 720p هي الأعلى، وWebRTC بينزّل لحاله إذا النت ضعف.
               'width': 1280,
               'height': 720,
-              'frameRate': 30,
+              'frameRate': 60,
             }
           : false,
     });
@@ -288,6 +289,29 @@ class CallService {
     return _tuneAudio(d?.sdp ?? '');
   }
 
+  /// منحط H.264 أول بقائمة ترميزات الفيديو. إذا الموبايل ما عنده مرمّز H.264
+  /// بالقطعة، أصلاً ما بيطلع بالقائمة، فبيضل VP8 (ما في خطر).
+  static String _preferH264(String sdp) {
+    final lines = sdp.split('\r\n');
+    final h264 = <String>{};
+    for (final l in lines) {
+      final m = RegExp(r'^a=rtpmap:(\d+) H264/90000', caseSensitive: false).firstMatch(l);
+      if (m != null) h264.add(m.group(1)!);
+    }
+    if (h264.isEmpty) return sdp;
+    for (var i = 0; i < lines.length; i++) {
+      if (!lines[i].startsWith('m=video ')) continue;
+      final parts = lines[i].split(' ');
+      if (parts.length <= 3) continue;
+      final head = parts.sublist(0, 3);
+      final pts = parts.sublist(3);
+      final first = pts.where(h264.contains).toList();
+      final rest = pts.where((p) => !h264.contains(p)).toList();
+      lines[i] = [...head, ...first, ...rest].join(' ');
+    }
+    return lines.join('\r\n');
+  }
+
   /// صوت Opus بأفضل جودة للمكالمات: لحد ٤٠ كيلوبت، مع تصحيح الأخطاء (FEC) لما
   /// النت يقطّع. هالإعداد بيقول للطرف التاني كيف يبعتلي.
   static String _tuneAudio(String sdp) {
@@ -316,10 +340,11 @@ class CallService {
   // ───────────── الطريق (مباشر أو TURN) والجودة ─────────────
 
   /// كل ٤ ثواني منشوف المكالمة ماشية مباشرة ولا عبر TURN، ومنظبط الجودة:
-  /// - مباشر (مجاني): فيديو لحد 720p و٣٠ إطار و٢٫٥ ميغابت، وWebRTC بيخفّف ويقوّي لحاله
-  ///   حسب سرعة النت.
-  /// - عبر TURN (من الباقة): الصوت متل ما هو (أهم شي)، والفيديو لحد ٤٥٠ كيلوبت
-  ///   و٢٠ إطار (حوالي 480p)، يعني تقريباً ٣٥ ميغا لكل ١٠ دقايق بكل اتجاه.
+  /// - مباشر (مجاني): فيديو لحد 720p و٦٠ إطار (إذا الكاميرا بتدعم) و٣٫٥ ميغابت،
+  ///   وWebRTC بيخفّف ويقوّي لحاله لحظة بلحظة حسب سرعة النت عند الطرفين.
+  /// - عبر TURN (من الباقة): الصوت متل ما هو (أهم شي)، والفيديو بيضل 720p بس
+  ///   لحد ٩٠٠ كيلوبت و٢٤ إطار، و«حافظ عالدقة»: إذا النت ضعف بتنزل الإطارات مش الدقة.
+  ///   تقريباً ٦٨ ميغا لكل ١٠ دقايق بكل اتجاه.
   void _watchRoute() {
     _statsTimer?.cancel();
     _checkRoute();
@@ -377,6 +402,10 @@ class CallService {
         final kind = sender.track?.kind;
         if (kind == null) continue;
         final p = sender.parameters;
+        if (kind == 'video') {
+          p.degradationPreference =
+              relay ? RTCDegradationPreference.MAINTAIN_RESOLUTION : RTCDegradationPreference.BALANCED;
+        }
         final enc = p.encodings;
         if (enc == null || enc.isEmpty) continue;
         for (final e in enc) {
@@ -385,9 +414,9 @@ class CallService {
             e.maxBitrate = 48000;
             e.priority = RTCPriorityType.high;
           } else {
-            e.maxBitrate = relay ? 450000 : 2500000;
-            e.maxFramerate = relay ? 20 : 30;
-            e.scaleResolutionDownBy = relay ? 1.5 : 1.0;
+            e.maxBitrate = relay ? 900000 : 3500000;
+            e.maxFramerate = relay ? 24 : 60;
+            e.scaleResolutionDownBy = 1.0;
             e.priority = RTCPriorityType.low;
           }
         }
@@ -422,7 +451,9 @@ class CallService {
     _openScreen();
     try {
       await _setup(video);
-      final offer = await _pc!.createOffer({});
+      final raw = await _pc!.createOffer({});
+      // H.264 أول: أغلب الموبايلات إلها مرمّز H.264 بالقطعة نفسها (أسرع وأوفر بطارية)
+      final offer = RTCSessionDescription(_preferH264(raw.sdp ?? ''), raw.type);
       await _pc!.setLocalDescription(offer);
       final sdp = await _gatheredSdp();
       if (_cid != cid) return; // انلغت بالنص

@@ -46,6 +46,16 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- الدفعة ٣: شاشة «مكالمة واردة» فوق قفل الشاشة (بالـ Manifest لتشتغل فوراً) -->
+        <activity
+            android:name=".IncomingCallActivity"
+            android:exported="false"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:launchMode="singleInstance"
+            android:excludeFromRecents="true"
+            android:taskAffinity="app.rasil.call"
+            android:theme="@android:style/Theme.Black.NoTitleBar" />
         <!-- الدفعة ٣: زر «رفض» بإشعار المكالمة -->
         <receiver
             android:name=".CallDeclineReceiver"

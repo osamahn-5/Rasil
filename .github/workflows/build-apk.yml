@@ -140,16 +140,22 @@ jobs:
           path: build/app/outputs/flutter-apk/app-release.apk
           retention-days: 14
 
-      - name: انشر الـ APK كإصدار تجريبي
+      - name: انشر الـ APK كإصدار
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="dev-${{ github.run_number }}"
+          # رقم النسخة من pubspec.yaml (مثلاً 0.0.8+8 ← v0.0.8، والبناء 8)
+          FULL=$(grep -m1 '^version:' pubspec.yaml | awk '{print $2}')
+          VER="${FULL%%+*}"
+          BUILD="${FULL##*+}"
+          TAG="v$VER"
+          # نفس النسخة انبنت قبل؟ منزيد رقم البناء لحتى ما نكتب فوق إصدار قديم
+          if gh release view "$TAG" >/dev/null 2>&1; then TAG="v$VER-${{ github.run_number }}"; fi
           cp build/app/outputs/flutter-apk/app-release.apk "rasil-$TAG.apk"
           SIZE=$(du -m "rasil-$TAG.apk" | cut -f1)
           echo "📦 حجم التطبيق: ${SIZE} ميغا"
           gh release create "$TAG" "rasil-$TAG.apk" \
-            --prerelease \
-            --title "رَسيل نسخة تجريبية $TAG" \
-            --notes "نسخة تجريبية للتجربة بس. الحجم: ${SIZE} ميغا. مبنية من الكود: ${{ github.sha }}"
+            --latest \
+            --title "رَسيل $VER (بناء $BUILD)" \
+            --notes "نزّل ملف rasil-$TAG.apk وثبّته. الحجم: ${SIZE} ميغا. مبنية من الكود: ${{ github.sha }}"

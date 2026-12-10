@@ -189,6 +189,7 @@ class RasilConnection with WidgetsBindingObserver {
   void stop() {
     _wanted = false;
     _retryTimer?.cancel();
+    _netUpTimer?.cancel();
     _drop();
     _inflight = 0;
     state.value = ConnState.idle;

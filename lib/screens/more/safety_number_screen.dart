@@ -205,7 +205,8 @@ class _DigitsGrid extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final style = Theme.of(context).textTheme.titleLarge?.copyWith(
-          fontFamily: 'monospace',
+          // أرقام بعرض ثابت بخط التطبيق (أسهل للمقارنة عمود بعمود)
+          fontFeatures: const [FontFeature.tabularFigures()],
           letterSpacing: 1.5,
           color: RasilPalette.navy,
         );

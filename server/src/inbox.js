@@ -32,8 +32,10 @@ export async function inboxPull(request, env) {
     }
   }
 
-  const text = await request.text();
-  if (text.length > MAX_BODY) return fail('too_big', 413);
+  if (Number(request.headers.get('content-length') || 0) > MAX_BODY) return fail('too_big', 413);
+  const buf = await request.arrayBuffer();
+  if (buf.byteLength > MAX_BODY) return fail('too_big', 413);
+  const text = new TextDecoder().decode(buf);
   let ack = [];
   let send = [];
   let calls = [];

@@ -21,7 +21,8 @@ export const TICKET_TTL = 60 * 60; // تذكرة التسجيل صالحة سا�
 
 // حدود المحاولات (من brief.md)
 const LIMIT_PHONES_PER_DEVICE = 3; // أرقام مختلفة لكل موبايل خلال ٢٤ ساعة
-const LIMIT_CODES_PER_PHONE = 3; // طلبات رمز لكل رقم بالساعة
+const LIMIT_CODES_PER_PHONE_DEVICE = 3; // طلبات رمز لكل (رقم + موبايل) بالساعة
+const LIMIT_CODES_PER_PHONE = 10; // طلبات رمز لكل رقم بالساعة من كل الموبايلات (ما حدا بيقدر يحرق رقم غيره بـ ٣ طلبات)
 const LIMIT_WRONG_CODES = 5; // رمز غلط، وبعدها الرقم بيتقفل ساعة
 const HOUR = 3600;
 export const DAY = 24 * HOUR;
@@ -60,7 +61,7 @@ export async function sha256(text) {
   return hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
 }
 
-async function hmac(key, text) {
+export async function hmac(key, text) {
   const k = await crypto.subtle.importKey(
     'raw',
     new TextEncoder().encode(key),
@@ -71,8 +72,32 @@ async function hmac(key, text) {
   return hex(await crypto.subtle.sign('HMAC', k, new TextEncoder().encode(text)));
 }
 
+/**
+ * «ملح» السيرفر: بيتولّد من توكن البوت (ما في سر جديد لازم ينحط).
+ * منستعمله بدل sha256 العادي للقيم القصيرة (الرقم، معرّف الموبايل، الرمز) لحتى
+ * لو حدا شاف القاعدة ما يقدر يجرّب كل الاحتمالات ويعرفها.
+ */
+let pepperCache = null;
+async function pepper(env) {
+  const base = env.PEPPER || env.TELEGRAM_BOT_TOKEN || '';
+  if (!pepperCache || pepperCache.base !== base) {
+    pepperCache = { base, key: await hmac(base || 'rasil-no-secret', 'rasil-pepper-v1') };
+  }
+  return pepperCache.key;
+}
+
+/** hash بالملح (HMAC). */
+export async function peppered(env, text) {
+  return hmac(await pepper(env), text);
+}
+
+/** مفتاح عدّاد للرقم بدون ما ينكتب الرقم نفسه بالقاعدة. */
+export async function phoneKey(env, prefix, phone) {
+  return `${prefix}:${(await peppered(env, 'phone:' + phone)).slice(0, 32)}`;
+}
+
 /** مقارنة بدون ما يبيّن الوقت قديش الحروف متطابقة. */
-function safeEqual(a, b) {
+export function safeEqual(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
   let diff = 0;
   for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
@@ -129,15 +154,15 @@ export function bumpStmt(env, key, windowSec) {
   ).bind(key, now(), windowSec);
 }
 
-/** بيزيد العدّاد. بيرجّع العدد الجديد. */
-async function bump(env, key, windowSec) {
+/** بيزيد العدّاد (بخطوة وحدة، فما في سباق بين طلبين). بيرجّع العدد الجديد. */
+export async function bump(env, key, windowSec) {
   const row = await bumpStmt(env, key, windowSec).first();
   return row.count;
 }
 
 /** إذا الرقم مقفول (٥ رموز غلط)، بيرجّع لأيمتى. */
 async function lockedUntil(env, phone) {
-  const l = await getLimit(env, `wrong:${phone}`, HOUR);
+  const l = await getLimit(env, await phoneKey(env, 'wrong', phone), HOUR);
   return l.count >= LIMIT_WRONG_CODES ? l.until : 0;
 }
 
@@ -170,6 +195,7 @@ export async function cleanup(env) {
   await env.DB.batch([
     env.DB.prepare('DELETE FROM verify_sessions WHERE created_at < ?').bind(t - DAY),
     env.DB.prepare('DELETE FROM rate_limits WHERE window_start < ?').bind(t - 2 * DAY),
+    env.DB.prepare('DELETE FROM reports WHERE created < ?').bind(t - 90 * DAY),
   ]);
 }
 
@@ -199,18 +225,31 @@ const SHARE_KEYBOARD = {
 const NO_KEYBOARD = { reply_markup: { remove_keyboard: true } };
 
 /** بيربط البوت بالسيرفر (مرة وحدة بعد إضافة التوكن، وبعد كل رفع). */
+// أي حدا بيقدر يفتح هالرابط، فما بيعمل شي إلا إذا البوت فعلاً مش مربوط صح،
+// وما بيمسح رسائل تيليغرام الناطرة أبداً.
 export async function setupWebhook(request, env) {
   if (!env.TELEGRAM_BOT_TOKEN) return fail('bot_token_missing', 503);
+  if (!(await ipAllowed(env, request))) return fail('too_many_requests', 429);
   const url = new URL(request.url);
   const hookUrl = `https://${url.host}${WEBHOOK_PATH}`;
-  const r = await tg(env, 'setWebhook', {
-    url: hookUrl,
-    secret_token: await webhookSecret(env),
-    allowed_updates: ['message'],
-    drop_pending_updates: true,
-  });
-  const me = await tg(env, 'getMe', {});
-  return json({ ok: !!r.ok, webhook: !!r.ok, bot: me.result?.username || null }, r.ok ? 200 : 502);
+  const info = await tg(env, 'getWebhookInfo', {});
+  const allowed = info.result?.allowed_updates;
+  const already =
+    info.ok &&
+    info.result?.url === hookUrl &&
+    Array.isArray(allowed) &&
+    allowed.length === 1 &&
+    allowed[0] === 'message';
+  let ok = already;
+  if (!already) {
+    const r = await tg(env, 'setWebhook', {
+      url: hookUrl,
+      secret_token: await webhookSecret(env),
+      allowed_updates: ['message'],
+    });
+    ok = !!r.ok;
+  }
+  return json({ ok, webhook: ok, changed: !already }, ok ? 200 : 502);
 }
 
 /** الرسائل يلي بتجي من تيليغرام. */
@@ -322,7 +361,7 @@ async function onContact(env, msg, chatId) {
   await env.DB.prepare(
     'UPDATE verify_sessions SET code_hash = ?, code_at = ?, attempts = 0 WHERE id = ?',
   )
-    .bind(await sha256(`${s.id}:${code}`), now(), s.id)
+    .bind(await peppered(env, `code:${s.id}:${code}`), now(), s.id)
     .run();
   await say(
     env,
@@ -356,7 +395,7 @@ export async function registerStart(request, env) {
   const locked = await lockedUntil(env, phone);
   if (locked) return fail('phone_locked', 429, { retry_after: locked - now() });
 
-  const dev = await sha256('dev:' + deviceId);
+  const dev = (await peppered(env, 'dev:' + deviceId)).slice(0, 40);
 
   // نفس الرقم من نفس الموبايل وفي جلسة لسا صالحة: منرجّع نفسها (والرمز يلي وصله بيضل صالح).
   // «إعادة إرسال» (resend) بس بتعمل جلسة ورمز جديد. ما بتنحسب من حدود المحاولات.
@@ -386,27 +425,32 @@ export async function registerStart(request, env) {
     }
   }
 
-  // ٣ أرقام مختلفة لكل موبايل خلال ٢٤ ساعة
-  const pairKey = `devphone:${dev}:${await sha256(phone)}`;
+  // ٣ أرقام مختلفة لكل موبايل خلال ٢٤ ساعة.
+  // العدّادات بتزيد وبترجّع العدد بخطوة وحدة (طلبين سوا ما بيقدروا يعدّوا الحد).
+  const pairKey = `devphone:${dev}:${(await peppered(env, 'phone:' + phone)).slice(0, 32)}`;
   const pair = await getLimit(env, pairKey, DAY);
   if (!pair.count) {
-    const phones = await getLimit(env, `devphones:${dev}`, DAY);
-    if (phones.count >= LIMIT_PHONES_PER_DEVICE) {
-      return fail('device_limit', 429, { retry_after: phones.until - now() });
+    const phones = await bump(env, `devphones:${dev}`, DAY);
+    if (phones > LIMIT_PHONES_PER_DEVICE) {
+      const l = await getLimit(env, `devphones:${dev}`, DAY);
+      return fail('device_limit', 429, { retry_after: l.until - now() });
     }
-  }
-
-  // ٣ طلبات رمز لكل رقم بالساعة
-  const codes = await getLimit(env, `code:${phone}`, HOUR);
-  if (codes.count >= LIMIT_CODES_PER_PHONE) {
-    return fail('phone_limit', 429, { retry_after: codes.until - now() });
-  }
-
-  if (!pair.count) {
-    await bump(env, `devphones:${dev}`, DAY);
     await bump(env, pairKey, DAY);
   }
-  await bump(env, `code:${phone}`, HOUR);
+
+  // ٣ طلبات رمز لكل (رقم + موبايل) بالساعة، و١٠ لكل رقم من كل الموبايلات
+  const devCodesKey = `code:${dev}:${(await peppered(env, 'phone:' + phone)).slice(0, 32)}`;
+  const devCodes = await bump(env, devCodesKey, HOUR);
+  if (devCodes > LIMIT_CODES_PER_PHONE_DEVICE) {
+    const l = await getLimit(env, devCodesKey, HOUR);
+    return fail('phone_limit', 429, { retry_after: l.until - now() });
+  }
+  const codesKey = await phoneKey(env, 'code', phone);
+  const codes = await bump(env, codesKey, HOUR);
+  if (codes > LIMIT_CODES_PER_PHONE) {
+    const l = await getLimit(env, codesKey, HOUR);
+    return fail('phone_limit', 429, { retry_after: l.until - now() });
+  }
 
   const id = randomToken(24); // 32 حرف، بيتسع برابط تيليغرام
   await env.DB.prepare(
@@ -451,9 +495,12 @@ export async function registerVerify(request, env) {
 
   if (s.code_at + CODE_TTL < now()) return fail('code_expired', 410);
 
-  const ok = safeEqual(await sha256(`${s.id}:${code}`), s.code_hash);
+  // الرموز يلي انبعتت قبل التحديث كانت sha256 عادي: منقبلها كمان لحد ما تنتهي (١٠ دقايق)
+  const ok =
+    safeEqual(await peppered(env, `code:${s.id}:${code}`), s.code_hash) ||
+    safeEqual(await sha256(`${s.id}:${code}`), s.code_hash);
   if (!ok) {
-    const wrong = await bump(env, `wrong:${s.phone}`, HOUR);
+    const wrong = await bump(env, await phoneKey(env, 'wrong', s.phone), HOUR);
     await env.DB.prepare('UPDATE verify_sessions SET attempts = attempts + 1 WHERE id = ?')
       .bind(s.id)
       .run();
@@ -476,7 +523,9 @@ export async function registerVerify(request, env) {
   )
     .bind(now(), await sha256('ticket:' + ticket), s.id)
     .run();
-  await env.DB.prepare('DELETE FROM rate_limits WHERE key = ?').bind(`wrong:${s.phone}`).run();
+  await env.DB.prepare('DELETE FROM rate_limits WHERE key = ?')
+    .bind(await phoneKey(env, 'wrong', s.phone))
+    .run();
 
   const existing = await env.DB.prepare('SELECT 1 AS x FROM accounts WHERE phone = ?')
     .bind(s.phone)

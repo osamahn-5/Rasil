@@ -19,11 +19,12 @@
 //    لكل طلب قراءة وحدة من D1 (التأكد من الحساب).
 
 import { authenticate } from './account.js';
-import { fail, json } from './register.js';
+import { DAY, fail, json, now } from './register.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const ANY_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MAX_BYTES = 100 * 1024 * 1024; // صور وفيديو بدقتها الأصلية
+const DAILY_BYTES = 2 * 1024 * 1024 * 1024; // ٢ غيغا رفع باليوم لكل حساب (أكتر بكتير من الاستعمال العادي)
 
 export async function media(request, env, id) {
   if (!env.MEDIA) return fail('media_off', 503);
@@ -48,6 +49,21 @@ export async function media(request, env, id) {
     const len = Number(request.headers.get('content-length') || 0);
     if (!len || len > MAX_BYTES) return fail('too_big', 413);
     if (!request.body) return fail('bad_body', 400);
+    // المستلم لازم يكون حساب موجود (ما حدا بيعبّي المخزن لأرقام وهمية)،
+    // ومجموع الرفع باليوم محدود. قراءة وحدة وكتابة وحدة لكل ملف.
+    const [dest, used] = await env.DB.batch([
+      env.DB.prepare('SELECT banned FROM accounts WHERE id = ?').bind(to),
+      env.DB.prepare(
+        `INSERT INTO rate_limits (key, count, window_start) VALUES (?1, ?3, ?2)
+         ON CONFLICT(key) DO UPDATE SET
+           count = CASE WHEN window_start + ?4 <= ?2 THEN ?3 ELSE count + ?3 END,
+           window_start = CASE WHEN window_start + ?4 <= ?2 THEN ?2 ELSE window_start END
+         RETURNING count`,
+      ).bind('mediabytes:' + who.id, now(), len, DAY),
+    ]);
+    const d = dest.results?.[0];
+    if (!d || d.banned) return fail('not_on_rasil', 404);
+    if ((used.results?.[0]?.count || 0) > DAILY_BYTES) return fail('quota', 429);
     // نفس الرقم مرتين؟ (ما لازم يصير أبداً، بس ما منكتب فوق ملف حدا)
     const old = await env.MEDIA.head(key);
     if (old) {

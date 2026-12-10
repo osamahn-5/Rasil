@@ -36,6 +36,8 @@ export async function openSocket(request, env) {
   headers.delete('cookie');
   // رقم الحساب (بعد التأكد منه). منكتبه فوق أي شي بعته الموبايل
   headers.set('x-rasil-account', who.id);
+  // بصمة كلمة السر: الصندوق بيرفض أي موبايل قديم بعد إعادة التسجيل (حتى لو ذاكرة السيرفر لسا قديمة)
+  headers.set('x-rasil-auth', who.hash);
   const box = env.MAILBOX.get(env.MAILBOX.idFromName(who.id));
   return box.fetch(new Request(request.url, { method: 'GET', headers }));
 }

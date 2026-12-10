@@ -16,12 +16,13 @@
 import {
   DAY,
   TICKET_TTL,
-  bumpStmt,
+  bump,
   fail,
-  getLimit,
   ipAllowed,
   json,
   now,
+  phoneKey,
+  safeEqual,
   sha256,
 } from './register.js';
 
@@ -157,11 +158,9 @@ export async function accountCreate(request, env) {
   if (!s || !s.verified_at || s.verified_at + TICKET_TTL < now()) return fail('ticket_expired', 410);
   const phone = s.phone;
 
-  // ٢) حد عمل الحساب لنفس الرقم باليوم
-  const creates = await getLimit(env, `create:${phone}`, DAY);
-  if (creates.count >= LIMIT_CREATES_PER_PHONE) {
-    return fail('create_limit', 429, { retry_after: creates.until - now() });
-  }
+  // ٢) حد عمل الحساب لنفس الرقم باليوم (بيزيد ويتفحّص بخطوة وحدة)
+  const creates = await bump(env, await phoneKey(env, 'create', phone), DAY);
+  if (creates > LIMIT_CREATES_PER_PHONE) return fail('create_limit', 429, { retry_after: DAY });
 
   // ٣) الحساب القديم (إذا في)
   const old = await env.DB.prepare('SELECT id, banned FROM accounts WHERE phone = ?')
@@ -228,21 +227,57 @@ export async function accountCreate(request, env) {
         .prepare('INSERT INTO one_time_prekeys (account_id, key_id, public_key) VALUES (?, ?, ?)')
         .bind(accountId, k.id, k.key.buffer),
     ),
-    bumpStmt(env, `create:${phone}`, DAY),
   );
 
   await db.batch(steps);
 
-  // ٦) موبايل جديد لنفس الرقم: الرسائل الناطرة انبعتت للمفاتيح القديمة، فمنمسحها
+  forgetAuth(accountId);
+
+  // ٦) موبايل جديد لنفس الرقم: الرسائل الناطرة انبعتت للمفاتيح القديمة، فمنمسحها،
+  // ومنسكّر اتصال الموبايل القديم ومنشيل رمز إشعاراته وجهات اتصاله (الجديد بيبعتهن من جديد).
   if (old) {
     try {
-      await env.MAILBOX.get(env.MAILBOX.idFromName(accountId)).clear();
+      await env.MAILBOX.get(env.MAILBOX.idFromName(accountId)).reset('reregister', authHash);
     } catch {
-      // مو مشكلة: بتنمسح لحالها بعد ٣٠ يوم
+      // مو مشكلة: الرسائل بتنمسح لحالها بعد ٣٠ يوم، والاتصال القديم ما عاد بيقدر يرجع يتصل
     }
   }
 
   return json({ ok: true, account_id: accountId, phone, existing: !!old });
+}
+
+// ───────────── التأكد من هوية الموبايل ─────────────
+//
+// ذاكرة صغيرة بكل نسخة من السيرفر: الحساب يلي تأكدنا منه ما منرجع نقرا القاعدة
+// لمدة دقيقة (أغلب الطلبات بتيجي ورا بعض: سحب، تنزيل، مسح). الحظر وإعادة التسجيل
+// والحذف بيمسحوه فوراً بنفس النسخة، وبالنسخ التانية بيخلص لحاله خلال دقيقة.
+// ومحاولات الدخول الغلط لكل عنوان شبكة محدودة: بعد ٢٠ غلطة بالدقيقة منرفض بدون ما نقرا القاعدة.
+
+const AUTH_TTL_MS = 60 * 1000;
+const AUTH_CACHE_MAX = 5000;
+const authCache = new Map(); // id → {hash, phone, exp}
+const badIps = new Map(); // hash العنوان → لأيمتى ممنوع
+
+export function forgetAuth(id) {
+  authCache.delete(id);
+}
+
+async function ipKey(request) {
+  return sha256('authip:' + (request.headers.get('cf-connecting-ip') || 'unknown'));
+}
+
+async function noteFailure(request, env) {
+  if (!env.AUTH_FAIL_LIMIT) return;
+  try {
+    const key = await ipKey(request);
+    const { success } = await env.AUTH_FAIL_LIMIT.limit({ key });
+    if (!success) {
+      if (badIps.size > AUTH_CACHE_MAX) badIps.clear();
+      badIps.set(key, Date.now() + 60 * 1000);
+    }
+  } catch {
+    // منكمّل
+  }
 }
 
 /**
@@ -261,14 +296,54 @@ export async function authenticate(request, env) {
     return null;
   }
   if (!/^[0-9a-f-]{36}$/.test(id || '') || !/^[A-Za-z0-9_-]{43,64}$/.test(secret || '')) return null;
+  const given = await sha256('auth:' + secret);
+
+  const c = authCache.get(id);
+  if (c && c.exp > Date.now()) {
+    if (safeEqual(given, c.hash)) return { id, phone: c.phone, hash: c.hash };
+    // ممكن الحساب انعمل من جديد بنسخة تانية: منرجع نقرا القاعدة
+  }
+
+  if (badIps.size > 0) {
+    const until = badIps.get(await ipKey(request));
+    if (until && until > Date.now()) return null;
+  }
+
   const row = await env.DB.prepare('SELECT id, phone, auth_hash, banned FROM accounts WHERE id = ?')
     .bind(id)
     .first();
-  if (!row || row.banned || !row.auth_hash) return null;
-  const given = await sha256('auth:' + secret);
-  let diff = given.length ^ row.auth_hash.length;
-  for (let i = 0; i < given.length && i < row.auth_hash.length; i++) {
-    diff |= given.charCodeAt(i) ^ row.auth_hash.charCodeAt(i);
+  if (!row || row.banned || !row.auth_hash || !safeEqual(given, row.auth_hash)) {
+    await noteFailure(request, env);
+    return null;
   }
-  return diff === 0 ? { id: row.id, phone: row.phone } : null;
+  if (authCache.size >= AUTH_CACHE_MAX) authCache.clear();
+  authCache.set(id, { hash: row.auth_hash, phone: row.phone, exp: Date.now() + AUTH_TTL_MS });
+  return { id: row.id, phone: row.phone, hash: row.auth_hash };
+}
+
+// ───────────── حذف الحساب ─────────────
+
+/**
+ * POST /v1/account/delete   {}   مع Authorization: Basic ...
+ * بيمسح الحساب ومفاتيحه العامة من القاعدة، وكل شي بصندوقه (رسائل، جهات اتصال، رمز إشعارات)،
+ * وبيسكّر اتصاله. الرقم بيصير حر (بيقدر يسجّل من جديد).
+ * الكلفة: قراءة وحدة (التأكد)، ٥ كتابات بدفعة وحدة، وطلب للصندوق.
+ */
+export async function accountDelete(request, env) {
+  const who = await authenticate(request, env);
+  if (!who) return fail('unauthorized', 401);
+  const db = env.DB;
+  await db.batch([
+    db.prepare('DELETE FROM one_time_prekeys WHERE account_id = ?').bind(who.id),
+    db.prepare('DELETE FROM kyber_prekeys WHERE account_id = ?').bind(who.id),
+    db.prepare('DELETE FROM signed_prekeys WHERE account_id = ?').bind(who.id),
+    db.prepare('DELETE FROM accounts WHERE id = ? AND banned = 0').bind(who.id),
+  ]);
+  forgetAuth(who.id);
+  try {
+    await env.MAILBOX.get(env.MAILBOX.idFromName(who.id)).reset('delete');
+  } catch {
+    // الحساب انمسح: الصندوق ما عاد بيقبل رسائل (بيسأل القاعدة)، والباقي بينمسح لحاله
+  }
+  return json({ ok: true });
 }

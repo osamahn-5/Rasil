@@ -34,6 +34,15 @@
 //   سيرفر ← موبايل:  {t:'call', from, body}  /  {t:'call_err', to, error}
 //   ring: بداية رنّة. إذا المستلم مش متصل، منحفظها ٤٥ ثانية ومنصحّيه بتنبيه مكالمة.
 //   end: انتهت/انلغت. منشيل الرنّة المحفوظة.
+//
+// السيرفر 0.10.0:
+//   موبايل ← سيرفر:  {t:'presence', of, sub:true}   متل قبل + «اشتراك» ١٠ دقايق: لما الشخص يتصل
+//                                                 أو يفصل، بيوصلني {t:'presence', of, online, seen}
+//                                                 لحالو (بدل ما إسأل كل ٣٠ ثانية). بيتجدد بإعادة الطلب.
+//                    {t:'presence', of, sub:false}  إلغاء الاشتراك
+//                    {t:'unsend', to, id}           شيل رسالتي من صندوقه إذا لسا ما استلمها
+//   سيرفر ← موبايل:  {t:'unsent', id, removed}
+//                    {t:'ready', pending, app?:{min, latest, url}}   نسخة التطبيق المطلوبة/الأحدث
 
 import { DurableObject } from 'cloudflare:workers';
 import { sendCallWake, sendWake } from './push.js';
@@ -51,6 +60,18 @@ const PUSH_EVERY_MS = 60 * 1000;
 const RING_MS = 45 * 1000; // الرنّة المحفوظة بتعيش ٤٥ ثانية // تنبيه واحد بالدقيقة بالكتير لنفس الشخص (إذا ما سحب رسائله)
 const SOCKET_STALE_MS = 45 * 1000; // الموبايل بيبعت ping كل ٢٥ ثانية: إذا سكت ٤٥ ثانية فالاتصال ميت
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const SUB_MS = 10 * 60 * 1000; // اشتراك «متصل/آخر ظهور» بيعيش ١٠ دقايق (الموبايل بيجدده)
+const SUB_MAX = 50; // أكتر شي منخبّر هالعدد لما أتصل/أفصل
+const UNKNOWN_MS = 10 * 60 * 1000; // حساب مش موجود: ما منرجع نسأل صندوقه ١٠ دقايق
+// حدود بالذاكرة (الصندوق نسخة وحدة لكل حساب، فالعدّ دقيق ومجاني)
+const LIMITS = { presence: 40, peers: 6, typing: 60, unsend: 60 };
+
+function appInfo(env) {
+  const min = Number(env.APP_MIN_BUILD || 0);
+  const latest = Number(env.APP_LATEST_BUILD || 0);
+  if (!min && !latest) return null;
+  return { min, latest, url: env.APP_URL || '' };
+}
 
 function toB64(bytes) {
   let s = '';
@@ -93,8 +114,12 @@ export class Mailbox extends DurableObject {
     this.sql.exec('CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)');
     // الدفعة ١: جهات اتصال صاحب الصندوق (1) والمحظورين (2)
     this.sql.exec('CREATE TABLE IF NOT EXISTS peers (id TEXT PRIMARY KEY, st INTEGER NOT NULL)');
+    // 0.10.0: مين مشترك بـ «متصل/آخر ظهور» تبعي (لحد until)
+    this.sql.exec('CREATE TABLE IF NOT EXISTS subs (id TEXT PRIMARY KEY, until INTEGER NOT NULL)');
     // آخر «عم يكتب» لكل شخص (بالذاكرة بس، مش بالقاعدة)
     this.typingAt = new Map();
+    this.counters = new Map(); // نوع → {n, start}
+    this.unknown = new Map(); // حسابات مش موجودة → لأيمتى منتذكّر
     // «ping» من الموبايل بيرد عليه كلاود فلير بـ «pong» لحاله، بدون ما يصحّي الصندوق
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }
@@ -106,6 +131,25 @@ export class Mailbox extends DurableObject {
     if ((request.headers.get('upgrade') || '').toLowerCase() !== 'websocket') {
       return new Response('expected websocket', { status: 426 });
     }
+    const me = request.headers.get('x-rasil-account') || '';
+    if (!UUID_RE.test(me)) return new Response('no account', { status: 400 });
+    // بصمة كلمة السر: موبايل قديم (قبل إعادة التسجيل) ما بيقدر يتصل، حتى لو السيرفر لسا متذكّره
+    const auth = request.headers.get('x-rasil-auth') || '';
+    if (auth) {
+      const known = this.#getMeta('auth');
+      if (!known) {
+        this.#setMeta('auth', auth);
+      } else if (known !== auth) {
+        // مين الصح؟ القاعدة بتحكم (قراءة وحدة، بس لما يختلفوا)
+        const row = await this.env.DB.prepare('SELECT auth_hash, banned FROM accounts WHERE id = ?')
+          .bind(me)
+          .first();
+        if (!row || row.banned || row.auth_hash !== auth) return new Response('stale', { status: 401 });
+        // إعادة التسجيل صارت بس الصندوق ما عرف (طلب الإعادة فشل): منكمّلها هلأ
+        this.#wipe('reregister');
+        this.#setMeta('auth', auth);
+      }
+    }
     // اتصال واحد بس لكل حساب: القديم (غالباً ميت) بيتسكّر
     for (const old of this.ctx.getWebSockets()) {
       try {
@@ -114,17 +158,18 @@ export class Mailbox extends DurableObject {
         // مسكّر أصلاً
       }
     }
-    const me = request.headers.get('x-rasil-account') || '';
-    if (!UUID_RE.test(me)) return new Response('no account', { status: 400 });
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     // acceptWebSocket (مو accept): بيخلّي الصندوق ينام والاتصال مفتوح
     this.ctx.acceptWebSocket(server);
     server.serializeAttachment({ me, at: Date.now() });
     this.#setMeta('active', '1');
+    this.#setMeta('me', me);
     this.#delMeta('push_at'); // صار متصل: التنبيه الجاي (إذا راح) بيطلع فوراً
     const pending = this.sql.exec('SELECT COUNT(*) AS n FROM messages').one().n;
-    server.send(JSON.stringify({ t: 'ready', pending }));
+    const app = appInfo(this.env);
+    server.send(JSON.stringify(app ? { t: 'ready', pending, app } : { t: 'ready', pending }));
+    this.#notifySubs(me, true);
     // الدفعة ٣: في حدا عم يرن عليه؟ (صحي من تنبيه المكالمة)
     const ring = this.#takeRing();
     if (ring) server.send(JSON.stringify({ t: 'call', from: ring.from, body: ring.body }));
@@ -157,8 +202,32 @@ export class Mailbox extends DurableObject {
     ws.serializeAttachment({ ...att, last: rows[rows.length - 1].seq });
   }
 
+  /** أحدث اتصال مفتوح (القديم يلي عم يتسكّر ما بينحسب). */
   #socket() {
-    return this.ctx.getWebSockets()[0] || null;
+    let best = null;
+    let bestAt = -1;
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      const at = ws.deserializeAttachment()?.at || 0;
+      if (at > bestAt) {
+        best = ws;
+        bestAt = at;
+      }
+    }
+    return best;
+  }
+
+  /** حد بسيط بالذاكرة لكل نوع طلب (بالدقيقة). */
+  #allow(kind) {
+    const max = LIMITS[kind];
+    const t = Date.now();
+    let c = this.counters.get(kind);
+    if (!c || t - c.start >= 60 * 1000) {
+      c = { n: 0, start: t };
+      this.counters.set(kind, c);
+    }
+    c.n++;
+    return c.n <= max;
   }
 
   /**
@@ -239,7 +308,8 @@ export class Mailbox extends DurableObject {
     try {
       stored = this.#store(id, from, body);
     } catch (e) {
-      return { ok: false, error: e.message };
+      // ما منرجّع تفاصيل الخطأ الداخلية للموبايل
+      return { ok: false, error: e?.message === 'bad_id' || e?.message === 'bad_body' ? e.message : 'bad_message' };
     }
     await this.#ensureAlarm();
     if (!stored) return { ok: true }; // نفس الرسالة مرة تانية: ولا شي جديد
@@ -294,6 +364,7 @@ export class Mailbox extends DurableObject {
     }
 
     if (msg.t === 'peers') {
+      if (!this.#allow('peers')) return ws.send(JSON.stringify({ t: 'error', error: 'too_many_requests' }));
       this.#setPeers(msg.allow, msg.block);
       return ws.send(JSON.stringify({ t: 'peers_ok' }));
     }
@@ -308,6 +379,7 @@ export class Mailbox extends DurableObject {
       if (typeof to !== 'string' || !UUID_RE.test(to) || to === me) return;
       // ما منبعت «عم يكتب» إلا لجهات اتصالي (ومش للمحظورين)
       if (this.#peerState(to) !== PEER_ALLOWED) return;
+      if (!this.#allow('typing')) return;
       const on = msg.on === true;
       if (on) {
         const last = this.typingAt.get(to) || 0;
@@ -336,6 +408,11 @@ export class Mailbox extends DurableObject {
       const of = msg.of;
       if (typeof of !== 'string' || !UUID_RE.test(of) || of === me) return;
       const hidden = { t: 'presence', of, hidden: true };
+      if (msg.sub === false) {
+        // إلغاء الاشتراك: بيخلص لحاله خلال ١٠ دقايق، ما في داعي لطلب لصندوقه
+        return;
+      }
+      if (!this.#allow('presence')) return ws.send(JSON.stringify(hidden));
       // متل واتساب: إذا أنا مخبّي آخر ظهوري، ما بشوف آخر ظهور غيري
       if (this.#getMeta('seen_policy') === 'nobody' || this.#peerState(of) === PEER_BLOCKED) {
         return ws.send(JSON.stringify(hidden));
@@ -343,11 +420,27 @@ export class Mailbox extends DurableObject {
       let r = null;
       try {
         const box = this.env.MAILBOX.get(this.env.MAILBOX.idFromName(of));
-        r = await box.presenceFor(me);
+        r = await box.presenceFor(me, msg.sub === true);
       } catch {
         r = null;
       }
       return ws.send(JSON.stringify(r ? { t: 'presence', of, online: r.online, seen: r.seen } : hidden));
+    }
+
+    if (msg.t === 'unsend') {
+      // المرسل حذف رسالة لسا ما وصلت: منشيلها من صندوق المستلم (بس إذا هو مرسلها)
+      const to = msg.to;
+      const id = msg.id;
+      if (typeof to !== 'string' || !UUID_RE.test(to) || typeof id !== 'string' || !UUID_RE.test(id)) return;
+      if (!this.#allow('unsend')) return;
+      let removed = 0;
+      try {
+        const box = this.env.MAILBOX.get(this.env.MAILBOX.idFromName(to));
+        removed = (await box.remove(id, me)).removed;
+      } catch {
+        removed = 0;
+      }
+      return ws.send(JSON.stringify({ t: 'unsent', id, removed }));
     }
 
     if (msg.t === 'ack') {
@@ -378,9 +471,17 @@ export class Mailbox extends DurableObject {
     }
     const body = fromB64(msg.body);
     if (!body) return { ok: false, error: 'bad_body' };
+    // حساب عرفنا من شوي إنو مش موجود: ما منصحّي صندوقه كل مرة
+    const unknownUntil = this.unknown.get(msg.to);
+    if (unknownUntil && unknownUntil > Date.now()) return { ok: false, error: 'not_on_rasil' };
     const box = this.env.MAILBOX.get(this.env.MAILBOX.idFromName(msg.to));
     try {
-      return await box.deliver(msg.to, me, id, body, msg.push !== false);
+      const r = await box.deliver(msg.to, me, id, body, msg.push !== false);
+      if (r?.error === 'not_on_rasil') {
+        if (this.unknown.size > 1000) this.unknown.clear();
+        this.unknown.set(msg.to, Date.now() + UNKNOWN_MS);
+      }
+      return r;
     } catch {
       return { ok: false, error: 'retry' };
     }
@@ -402,21 +503,29 @@ export class Mailbox extends DurableObject {
   }
 
   async webSocketClose(ws, code) {
-    this.#setMeta('seen_at', String(Date.now())); // آخر ظهور
     try {
       ws.close(code === 1005 || code === 1006 ? 1000 : code, 'bye');
     } catch {
       // مسكّر أصلاً
     }
+    this.#wentOffline(ws);
   }
 
   async webSocketError(ws) {
-    this.#setMeta('seen_at', String(Date.now()));
     try {
       ws.close(1011, 'error');
     } catch {
       // مسكّر أصلاً
     }
+    this.#wentOffline(ws);
+  }
+
+  /** اتصال سكّر: إذا ما في غيره مفتوح، منسجّل آخر ظهور ومنخبّر المشتركين. */
+  #wentOffline(ws) {
+    if (this.#socket()) return; // في اتصال أحدث (الموبايل رجع اتصل): لسا متصل
+    this.#setMeta('seen_at', String(Date.now())); // آخر ظهور
+    const me = ws.deserializeAttachment()?.me || this.#getMeta('me');
+    if (me && UUID_RE.test(me)) this.#notifySubs(me, false);
   }
 
   /** بيحط رسالة بالصندوق. إذا نفس الرقم الفريد موجود، ما بتتكرر. */
@@ -596,14 +705,18 @@ export class Mailbox extends DurableObject {
     }
   }
 
-  /** حساب تاني بدو يعرف إذا أنا متصل وآخر ظهوري (RPC). حسب إعدادي. */
-  async presenceFor(asker) {
-    if (!UUID_RE.test(asker)) return null;
+  /** هل مسموح لهالشخص يشوف «متصل/آخر ظهور» تبعي؟ (حسب إعدادي) */
+  #canSee(asker) {
     const st = this.#peerState(asker);
-    if (st === PEER_BLOCKED) return null;
+    if (st === PEER_BLOCKED) return false;
     const policy = this.#getMeta('seen_policy') || 'contacts';
-    if (policy === 'nobody') return null;
-    if (policy === 'contacts' && st !== PEER_ALLOWED) return null;
+    if (policy === 'nobody') return false;
+    if (policy === 'contacts' && st !== PEER_ALLOWED) return false;
+    return true;
+  }
+
+  /** حالتي هلأ: متصل؟ وآخر ظهور. */
+  #myPresence() {
     const live = this.#liveSocket();
     let seen = Number(this.#getMeta('seen_at') || 0);
     const ws = this.#socket();
@@ -618,9 +731,96 @@ export class Mailbox extends DurableObject {
     return { online: !!live, seen: seen || null };
   }
 
-  /** المرسل حذف رسالة لسا ما وصلت: منشيلها من الصندوق. */
-  async remove(id) {
-    return { removed: this.sql.exec('DELETE FROM messages WHERE id = ?', String(id)).rowsWritten };
+  /**
+   * حساب تاني بدو يعرف إذا أنا متصل وآخر ظهوري (RPC). حسب إعدادي.
+   * sub: كمان خبّرو لحالك لما أتصل أو أفصل (١٠ دقايق).
+   */
+  async presenceFor(asker, sub = false) {
+    if (!UUID_RE.test(asker)) return null;
+    if (!this.#canSee(asker)) return null;
+    if (sub) {
+      const until = Date.now() + SUB_MS;
+      const row = this.sql.exec('SELECT until FROM subs WHERE id = ?', asker).toArray()[0];
+      // منكتب بس إذا الاشتراك جديد أو قرب يخلص (أقل كتابة)
+      if (!row || row.until - Date.now() < SUB_MS / 2) {
+        this.sql.exec('INSERT OR REPLACE INTO subs (id, until) VALUES (?, ?)', asker, until);
+      }
+    }
+    return this.#myPresence();
+  }
+
+  /** خبّر المشتركين (يلي لسا مسموحلهم) إنو حالتي تغيّرت. بالخلفية. */
+  #notifySubs(me, online) {
+    const t = Date.now();
+    const rows = this.sql.exec('SELECT id, until FROM subs').toArray();
+    if (rows.length === 0) return;
+    const live = [];
+    for (const r of rows) {
+      if (r.until <= t) this.sql.exec('DELETE FROM subs WHERE id = ?', r.id);
+      else if (live.length < SUB_MAX && this.#canSee(r.id)) live.push(r.id);
+    }
+    if (live.length === 0) return;
+    const p = online ? { online: true, seen: t } : this.#myPresence();
+    const frame = { t: 'presence', of: me, online: !!p.online, seen: p.seen };
+    for (const id of live) {
+      this.ctx.waitUntil(
+        this.env.MAILBOX.get(this.env.MAILBOX.idFromName(id))
+          .presencePush(me, frame)
+          .catch(() => {}),
+      );
+    }
+  }
+
+  /** حالة حدا أنا مشترك فيه تغيّرت (RPC). بتوصل بس إذا أنا متصل هلأ. */
+  async presencePush(from, frame) {
+    if (!UUID_RE.test(from)) return;
+    // متل واتساب: إذا أنا مخبّي آخر ظهوري ما بشوف تبع غيري، والمحظور ما بشوفه
+    if (this.#getMeta('seen_policy') === 'nobody' || this.#peerState(from) === PEER_BLOCKED) return;
+    const ws = this.#liveSocket();
+    if (!ws) return;
+    try {
+      ws.send(JSON.stringify(frame));
+    } catch {
+      // الاتصال مات
+    }
+  }
+
+  /** المرسل حذف رسالة لسا ما وصلت: منشيلها من الصندوق (بس إذا هو فعلاً مرسلها). */
+  async remove(id, from = null) {
+    if (from === null) {
+      return { removed: this.sql.exec('DELETE FROM messages WHERE id = ?', String(id)).rowsWritten };
+    }
+    return {
+      removed: this.sql.exec('DELETE FROM messages WHERE id = ? AND sender = ?', String(id), String(from)).rowsWritten,
+    };
+  }
+
+  /**
+   * الحساب تغيّر (RPC من السيرفر):
+   *  'reregister': موبايل جديد لنفس الرقم. authHash = بصمة كلمة سر الموبايل الجديد.
+   *  'delete': المستخدم حذف حسابه.   'ban': الحساب انحظر من لوحة التحكم.
+   * منسكّر كل الاتصالات، ومنمسح الرسائل ورمز الإشعارات وجهات الاتصال والرنّة.
+   */
+  async reset(kind, authHash = null) {
+    for (const ws of this.ctx.getWebSockets()) {
+      try {
+        ws.close(4001, kind === 'reregister' ? 'replaced' : 'gone');
+      } catch {
+        // مسكّر أصلاً
+      }
+    }
+    this.#wipe(kind);
+    if (kind === 'reregister' && authHash) this.#setMeta('auth', authHash);
+    return { ok: true };
+  }
+
+  #wipe(kind) {
+    this.sql.exec('DELETE FROM messages');
+    this.sql.exec('DELETE FROM peers');
+    this.sql.exec('DELETE FROM subs');
+    for (const k of ['push_token', 'push_at', 'ring', 'seen_policy', 'auth']) this.#delMeta(k);
+    if (kind !== 'reregister') this.#delMeta('active');
+    this.typingAt.clear();
   }
 
   /** موبايل جديد لنفس الحساب: الرسائل القديمة ما عاد حدا بيقدر يفكها، فمنمسحها كلها. */

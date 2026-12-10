@@ -40,6 +40,12 @@ jobs:
         with:
           node-version: '22'
 
+      # قبل أي رفع: كل اختبارات السيرفر لازم تنجح (بتشغّل السيرفر الحقيقي محلياً)
+      - name: اختبارات السيرفر
+        run: |
+          npm ci --no-audit --no-fund
+          npx vitest run
+
       - name: تأكد من الأسرار
         id: secrets
         run: |
@@ -147,7 +153,7 @@ jobs:
         if: steps.secrets.outputs.ready == 'true'
         run: |
           sleep 5
-          OUT=$(curl -s https://rasil-server.rasil-app.workers.dev/health)
+          OUT=$(curl -s "https://rasil-server.rasil-app.workers.dev/health?deep=1")
           echo "$OUT"
           echo "$OUT" | jq -e '.ok == true and .db == true and .mailbox == true' > /dev/null \
             && echo "✅ السيرفر شغّال: القاعدة وصناديق البريد تمام" \

@@ -11,6 +11,13 @@
 // GET    /v1/media/{id}                بس للمرسل والمستلم
 // DELETE /v1/media/{id}                بس للمرسل والمستلم
 //
+// 0.11.0: رفع على أجزاء بيكمّل من وين وقف (للفيديو الكبير على نت ضعيف):
+// POST /v1/media/{id}/start?to=&size=   → {upload, token, part}  (بيتحسب الحجم من الحصة هون)
+// PUT  /v1/media/{id}/part?u=&t=&to=&size=&exp=&n=   الجسم: الجزء رقم n (٨ ميغا، والأخير أقل)
+// POST /v1/media/{id}/done?u=&t=&to=&size=&exp=      {parts: [{n, etag}]}
+// الملكية بتتأكد بتوقيع (HMAC) بدل قراءة من القاعدة، فالأجزاء ما بتكلّف D1 شي.
+// إذا انقطع النت، الموبايل بيعيد بس الأجزاء يلي ما وصلت. R2 بيلغي الرفع الناقص لحاله بعد ٧ أيام.
+//
 // القاعدة الذهبية:
 // 1. الأمان: كلمة سر الجهاز لازم لكل طلب، والملف مشفّر من طرف لطرف، ورقمه عشوائي
 //    (١٢٢ بت)، وحتى لو حدا عرف الرقم ما بيقدر ينزّله إلا المرسل والمستلم.
@@ -19,16 +26,141 @@
 //    لكل طلب قراءة وحدة من D1 (التأكد من الحساب).
 
 import { authenticate } from './account.js';
-import { DAY, fail, json, now } from './register.js';
+import { DAY, fail, json, now, peppered, safeEqual } from './register.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const ANY_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MAX_BYTES = 100 * 1024 * 1024; // صور وفيديو بدقتها الأصلية
 const DAILY_BYTES = 2 * 1024 * 1024 * 1024; // ٢ غيغا رفع باليوم لكل حساب (أكتر بكتير من الاستعمال العادي)
+export const PART_BYTES = 8 * 1024 * 1024; // R2: كل الأجزاء نفس الحجم (≥ ٥ ميغا) إلا الأخير
+const UPLOAD_TTL = 6 * DAY; // قبل ما R2 يلغي الرفع الناقص (٧ أيام)
 
-export async function media(request, env, id) {
+/** المستلم موجود ومش محظور، وحصة اليوم بتساع. قراءة وكتابة وحدة (batch). */
+async function admit(env, who, to, len) {
+  const [dest, used] = await env.DB.batch([
+    env.DB.prepare('SELECT banned FROM accounts WHERE id = ?').bind(to),
+    env.DB.prepare(
+      `INSERT INTO rate_limits (key, count, window_start) VALUES (?1, ?3, ?2)
+       ON CONFLICT(key) DO UPDATE SET
+         count = CASE WHEN window_start + ?4 <= ?2 THEN ?3 ELSE count + ?3 END,
+         window_start = CASE WHEN window_start + ?4 <= ?2 THEN ?2 ELSE window_start END
+       RETURNING count`,
+    ).bind('mediabytes:' + who.id, now(), len, DAY),
+  ]);
+  const d = dest.results?.[0];
+  if (!d || d.banned) return fail('not_on_rasil', 404);
+  if ((used.results?.[0]?.count || 0) > DAILY_BYTES) return fail('quota', 429);
+  return null;
+}
+
+/** توقيع رفع على أجزاء: مربوط بالملف والرفع والمرسل والمستلم والحجم والمدة. */
+function uploadToken(env, id, upload, from, to, size, exp) {
+  return peppered(env, `mp1|${id}|${upload}|${from}|${to}|${size}|${exp}`);
+}
+
+/** بيقرا معاملات الرفع وبيتأكد من التوقيع. null إذا أي شي غلط. */
+async function checkUpload(env, url, id, who) {
+  const q = url.searchParams;
+  const upload = q.get('u') || '';
+  const token = q.get('t') || '';
+  const to = q.get('to') || '';
+  const size = Number(q.get('size'));
+  const exp = Number(q.get('exp'));
+  if (!upload || upload.length > 1024 || !/^[0-9a-f]{64}$/.test(token)) return null;
+  if (!ANY_UUID.test(to) || !Number.isInteger(size) || size <= PART_BYTES || size > MAX_BYTES) return null;
+  if (!Number.isInteger(exp) || exp < now()) return null;
+  const want = await uploadToken(env, id, upload, who.id, to, size, exp);
+  if (!safeEqual(want, token)) return null;
+  return { upload, to, size, exp, count: Math.ceil(size / PART_BYTES) };
+}
+
+async function multipart(request, env, id, who, action) {
+  const url = new URL(request.url);
+  const key = 'm/' + id;
+
+  if (action === 'start' && request.method === 'POST') {
+    const to = url.searchParams.get('to') || '';
+    const size = Number(url.searchParams.get('size'));
+    if (!ANY_UUID.test(to) || to === who.id) return fail('bad_to', 400);
+    // الصغير بيرتفع بطلب واحد (PUT العادي): أرخص
+    if (!Number.isInteger(size) || size <= PART_BYTES || size > MAX_BYTES) return fail('bad_size', 400);
+    const old = await env.MEDIA.head(key);
+    if (old) {
+      if (old.customMetadata?.from === who.id && old.size === size) return json({ ok: true, done: true });
+      return fail('exists', 409);
+    }
+    const no = await admit(env, who, to, size);
+    if (no) return no;
+    const up = await env.MEDIA.createMultipartUpload(key, {
+      customMetadata: { from: who.id, to },
+      httpMetadata: { contentType: 'application/octet-stream' },
+    });
+    const exp = now() + UPLOAD_TTL;
+    const token = await uploadToken(env, id, up.uploadId, who.id, to, size, exp);
+    return json({ ok: true, upload: up.uploadId, token, exp, part: PART_BYTES });
+  }
+
+  const u = await checkUpload(env, url, id, who);
+  if (!u) return fail('bad_upload', 400);
+  const up = env.MEDIA.resumeMultipartUpload(key, u.upload);
+
+  if (action === 'part' && request.method === 'PUT') {
+    const n = Number(url.searchParams.get('n'));
+    if (!Number.isInteger(n) || n < 1 || n > u.count) return fail('bad_part', 400);
+    const want = n < u.count ? PART_BYTES : u.size - (u.count - 1) * PART_BYTES;
+    const len = Number(request.headers.get('content-length') || 0);
+    if (len !== want || !request.body) return fail('bad_part', 400);
+    const { readable, writable } = new FixedLengthStream(len);
+    request.body.pipeTo(writable).catch(() => {});
+    try {
+      const part = await up.uploadPart(n, readable);
+      return json({ ok: true, n, etag: part.etag });
+    } catch {
+      // الرفع انلغى أو خلص (أو انقطع الجسم): الموبايل بيبلّش من جديد
+      return fail('upload_gone', 410);
+    }
+  }
+
+  if (action === 'done' && request.method === 'POST') {
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return fail('bad_request', 400);
+    }
+    const parts = Array.isArray(body?.parts) ? body.parts : null;
+    if (!parts || parts.length !== u.count) return fail('bad_parts', 400);
+    const list = [];
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      if (!p || p.n !== i + 1 || typeof p.etag !== 'string' || !p.etag || p.etag.length > 200) {
+        return fail('bad_parts', 400);
+      }
+      list.push({ partNumber: p.n, etag: p.etag });
+    }
+    try {
+      const obj = await up.complete(list);
+      if (obj.size !== u.size) {
+        await env.MEDIA.delete(key);
+        return fail('bad_parts', 400);
+      }
+    } catch {
+      // ممكن خلص قبل (الجواب ضاع بالطريق): منتأكد
+      const head = await env.MEDIA.head(key);
+      if (head && head.customMetadata?.from === who.id && head.size === u.size) return json({ ok: true });
+      return fail('upload_gone', 410);
+    }
+    return json({ ok: true });
+  }
+
+  return fail('method_not_allowed', 405);
+}
+
+export async function media(request, env, path) {
   if (!env.MEDIA) return fail('media_off', 503);
-  if (!UUID_RE.test(id)) return fail('bad_id', 400);
+  const [id, action, extra] = path.split('/');
+  if (!UUID_RE.test(id) || extra !== undefined) return fail('bad_id', 400);
+  if (action !== undefined && !['start', 'part', 'done'].includes(action)) return fail('not_found', 404);
   const who = await authenticate(request, env);
   if (!who) return fail('unauthorized', 401);
 
@@ -41,6 +173,8 @@ export async function media(request, env, id) {
     }
   }
 
+  if (action) return multipart(request, env, id, who, action);
+
   const key = 'm/' + id;
 
   if (request.method === 'PUT') {
@@ -51,19 +185,8 @@ export async function media(request, env, id) {
     if (!request.body) return fail('bad_body', 400);
     // المستلم لازم يكون حساب موجود (ما حدا بيعبّي المخزن لأرقام وهمية)،
     // ومجموع الرفع باليوم محدود. قراءة وحدة وكتابة وحدة لكل ملف.
-    const [dest, used] = await env.DB.batch([
-      env.DB.prepare('SELECT banned FROM accounts WHERE id = ?').bind(to),
-      env.DB.prepare(
-        `INSERT INTO rate_limits (key, count, window_start) VALUES (?1, ?3, ?2)
-         ON CONFLICT(key) DO UPDATE SET
-           count = CASE WHEN window_start + ?4 <= ?2 THEN ?3 ELSE count + ?3 END,
-           window_start = CASE WHEN window_start + ?4 <= ?2 THEN ?2 ELSE window_start END
-         RETURNING count`,
-      ).bind('mediabytes:' + who.id, now(), len, DAY),
-    ]);
-    const d = dest.results?.[0];
-    if (!d || d.banned) return fail('not_on_rasil', 404);
-    if ((used.results?.[0]?.count || 0) > DAILY_BYTES) return fail('quota', 429);
+    const no = await admit(env, who, to, len);
+    if (no) return no;
     // نفس الرقم مرتين؟ (ما لازم يصير أبداً، بس ما منكتب فوق ملف حدا)
     const old = await env.MEDIA.head(key);
     if (old) {

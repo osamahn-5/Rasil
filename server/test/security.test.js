@@ -346,7 +346,7 @@ describe('الاتصال', () => {
     const r = await exports.default.fetch(BASE + '/health');
     const j = await r.json();
     expect(j.deep).toBe(false);
-    expect(j.version).toBe('0.10.0');
+    expect(j.version).toBe('0.11.0');
   });
 });
 

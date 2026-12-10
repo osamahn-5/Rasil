@@ -142,6 +142,24 @@ class MediaService {
     return 'Basic ${base64Encode(utf8.encode('${c.accountId}:${c.secret}'))}';
   }
 
+  /// أكبر من هيك بيرتفع على أجزاء (لازم يطابق PART_BYTES بالسيرفر).
+  static const partBytes = 8 * 1024 * 1024;
+
+  /// للفحص: عنوان السيرفر للرفع على أجزاء.
+  @visibleForTesting
+  static String debugServer = kServerUrl;
+
+  /// للفحص: الرفع على أجزاء مباشرة (بدون الخزنة).
+  @visibleForTesting
+  Future<bool?> debugUploadParts(String auth, String id, String mid, String to, File file) async {
+    final client = await _client();
+    try {
+      return await _uploadParts(client, auth, id, mid, to, file, await file.length());
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   Future<void> upload(String id) async {
     if (_busy.contains(id)) return;
     final info = await _call<Map<Object?, Object?>>('uploadInfo', {'id': id});
@@ -153,25 +171,15 @@ class MediaService {
     try {
       final file = File(info['path'] as String);
       final size = await file.length();
-      final req = await client.putUrl(
-          Uri.parse('$kServerUrl/v1/media/${info['mid']}?to=${Uri.encodeQueryComponent(info['peer'] as String)}'));
-      req.headers.set('authorization', auth);
-      req.headers.contentType = ContentType.binary;
-      req.contentLength = size;
-      var sent = 0;
-      var last = 0.0;
-      await req.addStream(file.openRead().map((chunk) {
-        sent += chunk.length;
-        final p = sent / size;
-        if (p - last > 0.03) {
-          last = p;
-          _setProgress(id, p);
-        }
-        return chunk;
-      }));
-      final res = await req.close().timeout(const Duration(minutes: 2));
-      await res.drain<void>();
-      ok = res.statusCode == 200;
+      final mid = info['mid'] as String;
+      final to = info['peer'] as String;
+      if (size > partBytes) {
+        final r = await _uploadParts(client, auth, id, mid, to, file, size);
+        // سيرفر قديم ما بيعرف الأجزاء: طلب واحد متل قبل
+        ok = r ?? await _uploadOne(client, auth, id, mid, to, file, size);
+      } else {
+        ok = await _uploadOne(client, auth, id, mid, to, file, size);
+      }
       if (ok) {
         await _call<bool>('mediaUploaded', {'id': id});
         Messenger.instance.pump();
@@ -185,6 +193,151 @@ class MediaService {
       _setProgress(id, null);
       Messenger.instance.refresh();
     }
+  }
+
+  /// رفع بطلب واحد (الصور والصوتيات، وأي ملف ≤ ٨ ميغا).
+  Future<bool> _uploadOne(
+      HttpClient client, String auth, String id, String mid, String to, File file, int size) async {
+    final req = await client.putUrl(Uri.parse('$kServerUrl/v1/media/$mid?to=${Uri.encodeQueryComponent(to)}'));
+    req.headers.set('authorization', auth);
+    req.headers.contentType = ContentType.binary;
+    req.contentLength = size;
+    var sent = 0;
+    var last = 0.0;
+    await req.addStream(file.openRead().map((chunk) {
+      sent += chunk.length;
+      final p = sent / size;
+      if (p - last > 0.03) {
+        last = p;
+        _setProgress(id, p);
+      }
+      return chunk;
+    }));
+    final res = await req.close().timeout(const Duration(minutes: 2));
+    await res.drain<void>();
+    return res.statusCode == 200;
+  }
+
+  Future<(int, Map<String, dynamic>?)> _postJson(HttpClient client, String auth, Uri uri, [Object? body]) async {
+    final req = await client.postUrl(uri);
+    req.headers.set('authorization', auth);
+    req.headers.contentType = ContentType.json;
+    final bytes = utf8.encode(jsonEncode(body ?? const {}));
+    req.contentLength = bytes.length;
+    req.add(bytes);
+    final res = await req.close().timeout(const Duration(seconds: 30));
+    final text = await res.transform(utf8.decoder).join();
+    Map<String, dynamic>? j;
+    try {
+      final d = jsonDecode(text);
+      if (d is Map<String, dynamic>) j = d;
+    } catch (_) {}
+    return (res.statusCode, j);
+  }
+
+  /// رفع على أجزاء بيكمّل من وين وقف: الأجزاء يلي وصلت محفوظة بملف «.up» جنب الملف
+  /// المشفّر، فإذا انقطع النت منعيد بس الناقص. null = السيرفر قديم (ما بيعرف الأجزاء).
+  Future<bool?> _uploadParts(
+      HttpClient client, String auth, String id, String mid, String to, File file, int size) async {
+    final stateFile = File('${file.path}.up');
+    final count = (size + partBytes - 1) ~/ partBytes;
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
+    Map<String, dynamic>? st;
+    try {
+      if (await stateFile.exists()) {
+        final d = jsonDecode(await stateFile.readAsString());
+        if (d is Map<String, dynamic> &&
+            d['mid'] == mid &&
+            d['to'] == to &&
+            d['size'] == size &&
+            d['exp'] is int &&
+            (d['exp'] as int) > nowSec + 3600) {
+          st = d;
+        }
+      }
+    } catch (_) {
+      st = null;
+    }
+    if (st == null) {
+      final (code, j) = await _postJson(
+        client,
+        auth,
+        Uri.parse('$debugServer/v1/media/$mid/start?to=${Uri.encodeQueryComponent(to)}&size=$size'),
+      );
+      if (code == 404 && j?['error'] == 'not_found') return null;
+      if (code != 200 || j == null || j['ok'] != true) return false;
+      if (j['done'] == true) return true;
+      if (j['part'] != partBytes) return false;
+      st = {'mid': mid, 'to': to, 'size': size, 'u': j['upload'], 't': j['token'], 'exp': j['exp'], 'etags': {}};
+      await stateFile.writeAsString(jsonEncode(st), flush: true);
+    }
+    final etags = Map<String, dynamic>.from(st['etags'] as Map);
+    final q = 'u=${Uri.encodeQueryComponent(st['u'] as String)}&t=${st['t']}'
+        '&to=${Uri.encodeQueryComponent(to)}&size=$size&exp=${st['exp']}';
+
+    Future<void> forget() async {
+      try {
+        await stateFile.delete();
+      } catch (_) {}
+    }
+
+    var done = 0;
+    for (var n = 1; n <= count; n++) {
+      final from = (n - 1) * partBytes;
+      final end = n == count ? size : n * partBytes;
+      if (etags['$n'] is String) {
+        done += end - from;
+        continue;
+      }
+      _setProgress(id, done / size);
+      final req = await client.putUrl(Uri.parse('$debugServer/v1/media/$mid/part?$q&n=$n'));
+      req.headers.set('authorization', auth);
+      req.headers.contentType = ContentType.binary;
+      req.contentLength = end - from;
+      var sent = 0;
+      var last = 0.0;
+      await req.addStream(file.openRead(from, end).map((chunk) {
+        sent += chunk.length;
+        final p = (done + sent) / size;
+        if (p - last > 0.02) {
+          last = p;
+          _setProgress(id, p);
+        }
+        return chunk;
+      }));
+      final res = await req.close().timeout(const Duration(minutes: 2));
+      final text = await res.transform(utf8.decoder).join();
+      if (res.statusCode == 410 || res.statusCode == 400) {
+        // الرفع انلغى أو التوقيع انتهى: منبلّش من جديد بالمحاولة الجاية
+        await forget();
+        return false;
+      }
+      if (res.statusCode != 200) return false;
+      final j = jsonDecode(text);
+      final etag = j is Map ? j['etag'] : null;
+      if (etag is! String) return false;
+      etags['$n'] = etag;
+      st['etags'] = etags;
+      await stateFile.writeAsString(jsonEncode(st), flush: true);
+      done += end - from;
+    }
+    final (code, _) = await _postJson(
+      client,
+      auth,
+      Uri.parse('$debugServer/v1/media/$mid/done?$q'),
+      {
+        'parts': [
+          for (var n = 1; n <= count; n++) {'n': n, 'etag': etags['$n']},
+        ],
+      },
+    );
+    if (code == 200) {
+      await forget();
+      return true;
+    }
+    if (code == 410 || code == 400) await forget();
+    return false;
   }
 
   // ───────────── الاستلام ─────────────

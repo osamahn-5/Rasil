@@ -1210,7 +1210,12 @@ object Chat {
     private fun dropMediaFile(mediaJson: String) {
         try {
             val mid = JSONObject(mediaJson).optString("mid")
-            if (v4Re.matches(mid)) encFile(mid)?.delete()
+            if (v4Re.matches(mid)) {
+                val f = encFile(mid)
+                f?.delete()
+                // حالة الرفع على أجزاء (Dart بيكتبها جنب الملف) إذا كان لسا ما خلص
+                f?.let { File(it.path + ".up").delete() }
+            }
         } catch (_: Exception) {
         }
     }

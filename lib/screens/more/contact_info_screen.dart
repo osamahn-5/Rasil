@@ -7,6 +7,7 @@ import '../../services/messenger.dart';
 import '../../theme/rasil_palette.dart';
 import '../../theme/rasil_widgets.dart';
 import '../../widgets/common.dart';
+import 'safety_number_screen.dart';
 
 /// معلومات الشخص الحقيقية (من الخزنة): الاسم، الرقم، الكتم، الحظر، الإبلاغ.
 class ContactInfoScreen extends StatefulWidget {
@@ -68,6 +69,10 @@ class _ContactInfoScreenState extends State<ContactInfoScreen> {
     }
     if (c.state == PeerState.blocked) {
       showRasilSnack(context, 'ألغِ الحظر أولاً');
+      return;
+    }
+    if (c.safety == SafetyState.changed) {
+      showRasilSnack(context, 'تغيّر رمز الأمان. راجعه وأكّده أولاً');
       return;
     }
     CallService.instance.start(widget.peer, _title, video: video);
@@ -234,6 +239,23 @@ class _ContactInfoScreenState extends State<ContactInfoScreen> {
                     ],
                   ),
                   const SizedBox(height: 16),
+                  SettingRow(
+                    key: const Key('safety-row'),
+                    icon: c.safety == SafetyState.changed
+                        ? Icons.gpp_maybe_outlined
+                        : Icons.verified_user_outlined,
+                    title: 'رمز الأمان',
+                    subtitle: switch (c.safety) {
+                      SafetyState.verified => 'تم التحقق',
+                      SafetyState.changed => 'تغيّر الرمز، راجعه',
+                      SafetyState.none => 'تحقّق من تشفير المحادثة',
+                    },
+                    danger: c.safety == SafetyState.changed,
+                    chevron: true,
+                    onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                      builder: (_) => SafetyNumberScreen(peer: widget.peer, title: _title),
+                    )),
+                  ),
                   SettingRow(
                     icon: Icons.notifications_off_outlined,
                     title: 'كتم الإشعارات',

@@ -176,6 +176,16 @@ class Messenger with WidgetsBindingObserver {
     _changed();
   }
 
+  /// تحقّقت من رمز الأمان (أو أكّدت الجديد): الرسائل الموقوفة بترجع تنبعت.
+  Future<bool> setSafety(String peer, bool verified) async {
+    final ok = await ChatStore.setSafety(peer, verified);
+    if (ok) {
+      _changed();
+      unawaited(pump());
+    }
+    return ok;
+  }
+
   Future<void> setBlocked(String peer, bool blocked) async {
     await ChatStore.setBlocked(peer, blocked);
     peersChanged();

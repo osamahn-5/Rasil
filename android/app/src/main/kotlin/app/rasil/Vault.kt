@@ -385,6 +385,140 @@ object Vault {
         )
     }
 
+    // ───────────── صيانة المفاتيح (المرحلة ٣): تعبئة وتدوير ─────────────
+
+    /** أكتر عدد مفاتيح لمرة وحدة منخليه محلياً (يلي ما انطلبت بتضل لحتى تنطلب). */
+    private const val MAX_LOCAL_PREKEYS = 400
+
+    /** كم مفتاح موقّع قديم منخلّي (لرسائل وصلت مبنية عليه قبل التدوير). */
+    private const val KEEP_SIGNED = 3
+
+    /**
+     * مفاتيح جديدة لمرة وحدة: بتنحفظ هون أول (الخاصة)، وبيرجع العام بس ليرتفع.
+     * إذا الرفع فشل، المفاتيح الزايدة هون ما بتضر.
+     */
+    @Synchronized
+    fun newPreKeys(context: Context, count: Int): List<Map<String, Any>> {
+        val d = open(context)
+        if (getText(d, "account_id") == null) return emptyList()
+        val have = d.rawQuery("SELECT COUNT(*) FROM prekeys", arrayOf<String>()).use { c ->
+            if (c.moveToFirst()) c.getInt(0) else 0
+        }
+        val n = count.coerceIn(0, 100).coerceAtMost(MAX_LOCAL_PREKEYS - have)
+        if (n <= 0) return emptyList()
+        val out = mutableListOf<Map<String, Any>>()
+        d.beginTransaction()
+        try {
+            var next = getText(d, "next_prekey_id")?.toIntOrNull() ?: (random.nextInt(0xFFFFFF) + 1)
+            repeat(n) {
+                // الأرقام بتلف بعد 0xFFFFFF، ومنتخطّى أي رقم لسا موجود
+                if (next > 0xFFFFFF || next < 1) next = 1
+                while (d.rawQuery("SELECT 1 FROM prekeys WHERE id = ?", arrayOf(next.toString())).use { it.moveToFirst() }) {
+                    next = if (next >= 0xFFFFFF) 1 else next + 1
+                }
+                val pair = ECKeyPair.generate()
+                d.insertOrThrow("prekeys", null, ContentValues().apply {
+                    put("id", next)
+                    put("record", PreKeyRecord(next, pair).serialize())
+                })
+                out.add(mapOf("id" to next, "public_key" to b64(pair.publicKey.serialize())))
+                next++
+            }
+            putText(d, "next_prekey_id", next.toString())
+            d.setTransactionSuccessful()
+        } finally {
+            d.endTransaction()
+        }
+        return out
+    }
+
+    /** بدنا نفحص المفاتيح عالسيرفر؟ (مرة باليوم بالكتير، فما في طلبات زايدة). */
+    @Synchronized
+    fun keysCheckDue(context: Context, everyMs: Long): Boolean {
+        val d = open(context)
+        if (getText(d, "account_id") == null) return false
+        val last = getText(d, "keys_checked_at")?.toLongOrNull() ?: 0L
+        val now = System.currentTimeMillis()
+        // ساعة الموبايل رجعت لورا: منعتبره مستحق
+        return last > now || now - last >= everyMs
+    }
+
+    @Synchronized
+    fun keysChecked(context: Context) {
+        putText(open(context), "keys_checked_at", System.currentTimeMillis().toString())
+    }
+
+    /** عمر المفتاح الموقّع الأحدث (بالميلي ثانية)، أو -1 إذا ما في. */
+    @Synchronized
+    fun signedPreKeyAge(context: Context): Long {
+        val d = open(context)
+        val newest = newestSignedTs(d) ?: return -1
+        return (System.currentTimeMillis() - newest).coerceAtLeast(0)
+    }
+
+    private fun newestSignedTs(d: SQLiteDatabase): Long? =
+        d.rawQuery("SELECT record FROM signed_prekeys", arrayOf<String>()).use { c ->
+            var best: Long? = null
+            while (c.moveToNext()) {
+                val ts = try {
+                    SignedPreKeyRecord(c.getBlob(0)).timestamp
+                } catch (_: Exception) {
+                    continue
+                }
+                if (best == null || ts > best) best = ts
+            }
+            best
+        }
+
+    /**
+     * مفتاح موقّع جديد (تدوير كل ٣٠ يوم): بينحفظ هون، والقديم بيضل شوي
+     * (آخر [KEEP_SIGNED]) لرسائل انبعتت عليه قبل ما يوصل الجديد للسيرفر.
+     */
+    @Synchronized
+    fun newSignedPreKey(context: Context): Map<String, Any>? {
+        val d = open(context)
+        if (getText(d, "account_id") == null) return null
+        val identity = getBlob(d, "identity_key_pair")?.let { IdentityKeyPair(it) } ?: return null
+        val pair = ECKeyPair.generate()
+        val sig = identity.privateKey.calculateSignature(pair.publicKey.serialize())
+        val now = System.currentTimeMillis()
+        d.beginTransaction()
+        try {
+            var id = random.nextInt(0xFFFFFF) + 1
+            while (d.rawQuery("SELECT 1 FROM signed_prekeys WHERE id = ?", arrayOf(id.toString())).use { it.moveToFirst() }) {
+                id = random.nextInt(0xFFFFFF) + 1
+            }
+            d.insertOrThrow("signed_prekeys", null, ContentValues().apply {
+                put("id", id)
+                put("record", SignedPreKeyRecord(id, now, pair, sig).serialize())
+            })
+            // منخلي الأحدث بس
+            val all = d.rawQuery("SELECT id, record FROM signed_prekeys", arrayOf<String>()).use { c ->
+                val l = mutableListOf<Pair<Int, Long>>()
+                while (c.moveToNext()) {
+                    val ts = try {
+                        SignedPreKeyRecord(c.getBlob(1)).timestamp
+                    } catch (_: Exception) {
+                        0L
+                    }
+                    l.add(c.getInt(0) to ts)
+                }
+                l
+            }
+            for ((old, _) in all.sortedByDescending { it.second }.drop(KEEP_SIGNED)) {
+                d.delete("signed_prekeys", "id = ?", arrayOf(old.toString()))
+            }
+            d.setTransactionSuccessful()
+            return mapOf(
+                "id" to id,
+                "public_key" to b64(pair.publicKey.serialize()),
+                "signature" to b64(sig),
+            )
+        } finally {
+            d.endTransaction()
+        }
+    }
+
     /** السيرفر عمل الحساب: منحفظ رقمه ومنمسح التذكرة. */
     @Synchronized
     fun finish(context: Context, accountId: String, name: String) {

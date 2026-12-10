@@ -60,6 +60,11 @@ object Chat {
     const val STATE_OK = 1 // جهة اتصال
     const val STATE_BLOCKED = 2 // محظور
 
+    // رمز الأمان (المرحلة ٣)
+    const val SAFETY_NONE = 0 // ما تحقّقت
+    const val SAFETY_VERIFIED = 1 // تحقّقت (قارنت الأرقام)
+    const val SAFETY_CHANGED = 2 // تغيّر بعد ما تحقّقت: الإرسال موقوف لحتى أأكّد
+
     // التعديل والحذف عند الجميع: خلال ٢٤ ساعة (و١٠ دقايق سماح لفرق الساعات)
     private const val EDIT_WINDOW_MS = 24L * 60 * 60 * 1000
     private const val EDIT_GRACE_MS = 10L * 60 * 1000
@@ -106,6 +111,8 @@ object Chat {
         addColumn(d, "messages", "mstate", "INTEGER NOT NULL DEFAULT 0")
         // كتم إشعارات محادثة (الرسائل بتوصل عادي، بس بلا إشعار؛ المكالمات بترن)
         addColumn(d, "contacts", "muted", "INTEGER NOT NULL DEFAULT 0")
+        // رمز الأمان: SAFETY_NONE / SAFETY_VERIFIED / SAFETY_CHANGED
+        addColumn(d, "contacts", "safety", "INTEGER NOT NULL DEFAULT 0")
         // سجل المكالمات: فهرس صغير على سطور النظام بس (منها سطور المكالمات)
         d.execSQL("CREATE INDEX IF NOT EXISTS messages_sys_ts ON messages(ts) WHERE dir = $SYSTEM")
         repairOrder(d)
@@ -267,6 +274,55 @@ object Chat {
         )
     }
 
+    private fun safetyOf(d: SQLiteDatabase, peer: String): Int =
+        d.rawQuery("SELECT safety FROM contacts WHERE peer = ?", arrayOf(peer)).use { c ->
+            if (c.moveToFirst()) c.getInt(0) else SAFETY_NONE
+        }
+
+    /**
+     * مفتاح هوية الشخص تغيّر (رجع سجّل، أو حدا بالنص). إذا كنت متحقّق منه،
+     * منوقف الإرسال والمكالمات معه لحتى أشوف الرمز الجديد وأأكّد.
+     */
+    private fun identityChanged(d: SQLiteDatabase, peer: String) {
+        if (safetyOf(d, peer) == SAFETY_VERIFIED) {
+            d.execSQL("UPDATE contacts SET safety = $SAFETY_CHANGED WHERE peer = ?", arrayOf<Any>(peer))
+            addSystem(
+                d, peer,
+                "تغيّر رمز الأمان لجهة اتصال تحقّقت منها. أُوقف الإرسال حتى تراجع الرمز الجديد وتؤكّده.",
+            )
+        } else {
+            addSystem(d, peer, "تغيّر رمز الأمان لهذه المحادثة، ربما أعاد التسجيل.")
+        }
+    }
+
+    /**
+     * رمز الأمان مع شخص: {digits (٦٠ رقم), safety}. null إذا لسا ما في مفتاح إلو
+     * (ما صار في تواصل). الحساب محلي بالكامل، ما في ولا طلب للسيرفر.
+     */
+    @Synchronized
+    fun safetyNumber(ctx: Context, peer: String): Map<String, Any?>? {
+        val d = db(ctx)
+        if (!uuidRe.matches(peer)) return null
+        val store = VaultStore(d)
+        val theirs = store.getIdentity(addr(peer)) ?: return null
+        val digits = Safety.number(me(d), store.identityKeyPair.publicKey, peer, theirs)
+        return mapOf("digits" to digits, "safety" to safetyOf(d, peer))
+    }
+
+    /**
+     * verified=true: «تحقّقت» (أو «أكّدت الرمز الجديد»). false: إلغاء التحقق
+     * (وإذا كان الإرسال موقوف، بيرجع يمشي بدون علامة تحقق).
+     */
+    @Synchronized
+    fun setSafety(ctx: Context, peer: String, verified: Boolean): Boolean {
+        val d = db(ctx)
+        if (stateOf(d, peer) == null) return false
+        if (VaultStore(d).getIdentity(addr(peer)) == null) return false
+        val v = if (verified) SAFETY_VERIFIED else SAFETY_NONE
+        d.execSQL("UPDATE contacts SET safety = ? WHERE peer = ?", arrayOf<Any>(v, peer))
+        return true
+    }
+
     private fun addSystem(d: SQLiteDatabase, peer: String, text: String, prefix: String = "sys-") {
         val pos = nextPos(d, peer)
         val now = System.currentTimeMillis()
@@ -379,9 +435,7 @@ object Chat {
                 d.execSQL("UPDATE contacts SET state = $STATE_OK WHERE peer = ?", arrayOf<Any>(peer))
                 peersDirty(d)
             }
-            if (old != null && old != identity) {
-                addSystem(d, peer, "تغيّر مفتاح الأمان لهذه المحادثة، ربما أعاد التسجيل.")
-            }
+            if (old != null && old != identity) identityChanged(d, peer)
             // إذا في رسائل منه ما قدرنا نفكها: منطلب إعادتها عالجلسة الجديدة
             val failed = d.rawQuery("SELECT id FROM failed_in WHERE peer = ?", arrayOf(peer)).use { c ->
                 val out = mutableListOf<String>()
@@ -624,7 +678,12 @@ object Chat {
     @Synchronized
     fun nextOutgoing(ctx: Context): Map<String, Any?>? {
         val d = db(ctx)
-        val row = d.rawQuery("SELECT id, peer, content, kind FROM outbox ORDER BY seq LIMIT 1", arrayOf<String>())
+        // رسائل شخص تغيّر رمز أمانه بعد ما تحقّقنا منه بتستنّى (ما بتنبعت لحتى نأكّد)
+        val row = d.rawQuery(
+            "SELECT o.id, o.peer, o.content, o.kind FROM outbox o LEFT JOIN contacts c ON c.peer = o.peer " +
+                "WHERE IFNULL(c.safety, 0) != $SAFETY_CHANGED ORDER BY o.seq LIMIT 1",
+            arrayOf<String>(),
+        )
             .use { c -> if (c.moveToFirst()) listOf(c.getString(0), c.getString(1), c.getString(2), c.getString(3)) else null }
             ?: return null
         val (id, peer, content, kind) = row
@@ -719,7 +778,7 @@ object Chat {
             }
             val newIdentity = store.getIdentity(addr(from))
             if (oldIdentity != null && newIdentity != null && oldIdentity != newIdentity) {
-                addSystem(d, from, "تغيّر مفتاح الأمان لهذه المحادثة، ربما أعاد التسجيل.")
+                identityChanged(d, from)
             }
             val result = handle(d, from, id, unpadJson(plain), openPeer)
             d.setTransactionSuccessful()
@@ -889,7 +948,7 @@ object Chat {
     }
 
     private fun contactIn(d: SQLiteDatabase, peer: String): Map<String, Any?>? =
-        d.rawQuery("SELECT peer, phone, name, unread, verified, state, muted FROM contacts WHERE peer = ?", arrayOf(peer)).use { c ->
+        d.rawQuery("SELECT peer, phone, name, unread, verified, state, muted, safety FROM contacts WHERE peer = ?", arrayOf(peer)).use { c ->
             if (!c.moveToFirst()) null
             else mapOf(
                 "peer" to c.getString(0),
@@ -899,6 +958,7 @@ object Chat {
                 "verified" to (c.getInt(4) == 1),
                 "state" to c.getInt(5),
                 "muted" to (c.getInt(6) == 1),
+                "safety" to c.getInt(7),
             )
         }
 
@@ -1367,6 +1427,7 @@ object Chat {
         val d = db(ctx)
         if (!uuidRe.matches(peer)) return null
         if (stateOf(d, peer) != STATE_OK) return null
+        if (safetyOf(d, peer) == SAFETY_CHANGED) return null
         val store = VaultStore(d)
         if (!store.containsSession(addr(peer))) return null
         return tx(d) {
@@ -1387,6 +1448,7 @@ object Chat {
         val d = db(ctx)
         if (!uuidRe.matches(from)) return null
         if (stateOf(d, from) != STATE_OK) return null
+        if (safetyOf(d, from) == SAFETY_CHANGED) return null
         val raw = try {
             b64d(body)
         } catch (_: Exception) {
@@ -1398,6 +1460,7 @@ object Chat {
         try {
             val store = VaultStore(d)
             val cipher = SessionCipher(store, addr(me(d)), addr(from))
+            val oldIdentity = store.getIdentity(addr(from))
             val plain = try {
                 when (raw[0].toInt()) {
                     TYPE_PREKEY -> cipher.decrypt(PreKeySignalMessage(ct))
@@ -1407,7 +1470,12 @@ object Chat {
             } catch (_: Exception) {
                 return null
             }
+            val newIdentity = store.getIdentity(addr(from))
+            val changed = oldIdentity != null && newIdentity != null && oldIdentity != newIdentity
+            if (changed) identityChanged(d, from)
             d.setTransactionSuccessful()
+            // مكالمة بمفتاح جديد من شخص تحقّقنا منه: ما منرنّ لحتى نأكّد رمز الأمان
+            if (changed && safetyOf(d, from) == SAFETY_CHANGED) return null
             return String(unpad(plain), Charsets.UTF_8)
         } finally {
             d.endTransaction()

@@ -205,6 +205,27 @@ class ReplyRef {
 enum PeerState { request, ok, blocked }
 
 /// شخص منحكي معه (حسابه على رَسيل).
+/// حالة رمز الأمان مع شخص.
+enum SafetyState { none, verified, changed }
+
+SafetyState safetyFrom(Object? v) => switch ((v as num?)?.toInt() ?? 0) {
+      1 => SafetyState.verified,
+      2 => SafetyState.changed,
+      _ => SafetyState.none,
+    };
+
+/// رمز الأمان: ٦٠ رقم (١٢ مجموعة × ٥)، محسوب محلياً من مفتاحي ومفتاحه.
+class SafetyInfo {
+  const SafetyInfo(this.digits, this.safety);
+
+  final String digits;
+  final SafetyState safety;
+
+  List<String> get groups => [
+        for (var i = 0; i + 5 <= digits.length; i += 5) digits.substring(i, i + 5),
+      ];
+}
+
 class Contact {
   const Contact({
     required this.peer,
@@ -214,6 +235,7 @@ class Contact {
     this.verified = false,
     this.state = PeerState.ok,
     this.muted = false,
+    this.safety = SafetyState.none,
   });
 
   factory Contact.from(Map<Object?, Object?> m) => Contact(
@@ -228,6 +250,7 @@ class Contact {
           _ => PeerState.ok,
         },
         muted: m['muted'] == true,
+        safety: safetyFrom(m['safety']),
       );
 
   final String peer;
@@ -239,6 +262,9 @@ class Contact {
 
   /// إشعاراته مكتومة (الرسائل بتوصل، بس بلا إشعار).
   final bool muted;
+
+  /// رمز الأمان: ما تحقّقت / تحقّقت / تغيّر بعد التحقق (الإرسال موقوف).
+  final SafetyState safety;
 
   /// الاسم يلي كتبه هو، وإلا رقمه.
   String get title {
@@ -413,6 +439,19 @@ class ChatStore {
 
   static Future<bool> setMuted(String peer, bool muted) async =>
       await _call<bool>('setMuted', {'peer': peer, 'muted': muted}) ?? false;
+
+  /// رمز الأمان مع شخص (null إذا لسا ما في مفتاح إلو).
+  static Future<SafetyInfo?> safetyNumber(String peer) async {
+    final m = await _call<Map<Object?, Object?>>('safetyNumber', {'peer': peer});
+    if (m == null) return null;
+    final digits = m['digits'] as String? ?? '';
+    if (digits.length != 60) return null;
+    return SafetyInfo(digits, safetyFrom(m['safety']));
+  }
+
+  /// «تحقّقت» (أو «أكّدت الرمز الجديد») / إلغاء التحقق.
+  static Future<bool> setSafety(String peer, bool verified) async =>
+      await _call<bool>('setSafety', {'peer': peer, 'verified': verified}) ?? false;
 
   static Future<int> mediaCount(String peer) async =>
       await _call<int>('mediaCount', {'peer': peer}) ?? 0;

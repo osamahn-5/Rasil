@@ -11,6 +11,7 @@ import '../../theme/rasil_palette.dart';
 import '../../theme/rasil_widgets.dart';
 import '../../widgets/common.dart';
 import '../more/contact_info_screen.dart';
+import '../more/safety_number_screen.dart';
 import 'media_widgets.dart';
 
 /// المحادثة الحقيقية (١.٦ب): الرسائل من الخزنة المشفّرة، والإرسال عبر Messenger.
@@ -376,6 +377,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       _soon('ألغِ الحظر أولاً');
       return;
     }
+    if (_contact?.safety == SafetyState.changed) {
+      _soon('تغيّر رمز الأمان. راجعه وأكّده أولاً');
+      return;
+    }
     CallService.instance.start(widget.peer, _title, video: video);
   }
 
@@ -641,6 +646,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               ],
             ),
           ),
+          // رمز الأمان تغيّر بعد التحقق: الإرسال موقوف لحتى يأكّد
+          if (_contact?.safety == SafetyState.changed)
+            _SafetyChangedBar(
+              title: _title,
+              onReview: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                builder: (_) => SafetyNumberScreen(peer: widget.peer, title: _title),
+              )),
+            ),
           // الرسائل
           Expanded(
             // الأحدث تحت: منقلب القائمة (reverse) فبتبلّش من تحت لحالها.
@@ -1098,6 +1111,42 @@ class _ComposeBanner extends StatelessWidget {
 }
 
 /// تحت محادثة طلب مراسلة: قبول / تجاهل / حظر (متل تصميم الطلبات).
+/// تنبيه: رمز الأمان تغيّر لشخص تحقّقت منه. الرسائل بتنحفظ بس ما بتنبعت لحتى يأكّد.
+class _SafetyChangedBar extends StatelessWidget {
+  const _SafetyChangedBar({required this.title, required this.onReview});
+
+  final String title;
+  final VoidCallback onReview;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    return Container(
+      key: const Key('safety-changed-bar'),
+      margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+      padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.9),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: RasilPalette.dangerBorder),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.gpp_maybe_outlined, color: RasilPalette.danger),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'تغيّر رمز الأمان مع $title. الرسائل لن تُرسل حتى تراجعه.',
+              style: t.bodySmall,
+            ),
+          ),
+          TextButton(onPressed: onReview, child: const Text('مراجعة')),
+        ],
+      ),
+    );
+  }
+}
+
 class _RequestBar extends StatelessWidget {
   const _RequestBar({required this.onAccept, required this.onIgnore, required this.onBlock});
 

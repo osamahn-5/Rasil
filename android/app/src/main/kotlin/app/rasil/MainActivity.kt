@@ -328,6 +328,17 @@ class MainActivity : FlutterActivity() {
                                 true
                             }
                             "prepareKeys" -> Vault.prepareKeys(ctx)
+                            "keysCheckDue" -> Vault.keysCheckDue(
+                                ctx,
+                                (call.argument<Number>("every_ms") ?: 86_400_000L).toLong(),
+                            )
+                            "keysChecked" -> {
+                                Vault.keysChecked(ctx)
+                                true
+                            }
+                            "newPreKeys" -> Vault.newPreKeys(ctx, call.argument<Int>("count") ?: 0)
+                            "signedPreKeyAge" -> Vault.signedPreKeyAge(ctx)
+                            "newSignedPreKey" -> Vault.newSignedPreKey(ctx)
                             "credentials" -> Vault.credentials(ctx)
                             "finish" -> {
                                 Vault.finish(
@@ -443,6 +454,12 @@ class MainActivity : FlutterActivity() {
                                 ctx,
                                 call.argument<String>("peer") ?: "",
                                 call.argument<Boolean>("muted") ?: false,
+                            )
+                            "safetyNumber" -> Chat.safetyNumber(ctx, call.argument<String>("peer") ?: "")
+                            "setSafety" -> Chat.setSafety(
+                                ctx,
+                                call.argument<String>("peer") ?: "",
+                                call.argument<Boolean>("verified") ?: false,
                             )
                             "mediaCount" -> Chat.mediaCount(ctx, call.argument<String>("peer") ?: "")
                             "callHistory" -> Chat.callHistory(ctx, call.argument<Int>("limit") ?: 200)

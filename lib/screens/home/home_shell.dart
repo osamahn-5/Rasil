@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../services/app_update.dart';
 import '../../services/chat_store.dart';
 import '../../services/connection.dart';
+import '../../services/key_maintenance.dart';
 import '../../services/messenger.dart';
 import '../../services/push.dart';
 import '../chat/chat_screen.dart';
@@ -33,6 +34,8 @@ class _HomeShellState extends State<HomeShell> {
     Messenger.instance.start();
     // رقم أقل/أحدث نسخة بيجي مع «ready» (بلا أي طلب زيادة)
     AppUpdate.instance.start();
+    // مفاتيح التشفير عالسيرفر: تعبئة وتدوير (مرة باليوم بالكتير، لما نكون متصلين)
+    KeyMaintenance.instance.watch();
     // الإشعارات (١.٧): تحديث الشاشة، وفتح المحادثة لما ينضغط الإشعار
     RasilPush.start(onChanged: Messenger.instance.refresh, onOpen: _openChat);
     // الدفعة ٣: أندرويد ١٤+ ممكن يمنع المكالمة تضوّي الشاشة: منطلب الإذن مرة

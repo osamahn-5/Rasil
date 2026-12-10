@@ -149,6 +149,23 @@ jobs:
           printf '%s' "$TURN_TOKEN" | $WRANGLER secret put TURN_KEY_TOKEN
           echo "✅ مفتاح المكالمات صار بـ Cloudflare Secrets"
 
+      # لوحة التحكم: بيانات Cloudflare Access (اسم الفريق ورقم التطبيق AUD) من GitHub Secrets.
+      # بدونهن اللوحة مقفولة تماماً.
+      - name: انقل إعدادات لوحة التحكم لكلاود فلير
+        if: steps.secrets.outputs.ready == 'true'
+        env:
+          TEAM: ${{ secrets.ACCESS_TEAM_DOMAIN }}
+          AUD: ${{ secrets.ACCESS_AUD }}
+        run: |
+          if [ -z "$TEAM" ] || [ -z "$AUD" ]; then
+            echo "ℹ️ ACCESS_TEAM_DOMAIN أو ACCESS_AUD مو موجودين: لوحة التحكم مقفولة"
+            exit 0
+          fi
+          case "$TEAM" in https://*.cloudflareaccess.com) ;; *) echo "::error title=Access::ACCESS_TEAM_DOMAIN لازم يكون متل https://اسم-الفريق.cloudflareaccess.com"; exit 1;; esac
+          printf '%s' "$TEAM" | $WRANGLER secret put ACCESS_TEAM_DOMAIN
+          printf '%s' "$AUD" | $WRANGLER secret put ACCESS_AUD
+          echo "✅ لوحة التحكم جاهزة: https://rasil-server.rasil-app.workers.dev/admin"
+
       - name: افحص السيرفر بعد الرفع
         if: steps.secrets.outputs.ready == 'true'
         run: |

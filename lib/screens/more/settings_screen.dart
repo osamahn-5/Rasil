@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 
 import '../../data/session.dart';
+import '../../services/account_api.dart';
 import '../../services/chat_store.dart';
+import '../../services/device.dart';
 import '../../services/media_service.dart';
 import '../../services/messenger.dart';
 import '../../services/push.dart';
@@ -9,6 +11,7 @@ import '../../theme/rasil_palette.dart';
 import '../../theme/rasil_widgets.dart';
 import '../../widgets/common.dart';
 import '../auth/splash_screen.dart';
+import 'about_screen.dart';
 import 'crypto_check_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -19,12 +22,41 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  bool _saver = false;
+  bool _secure = false;
 
   @override
   void initState() {
     super.initState();
     MediaService.instance.loadPrefs();
+    MediaService.instance.saver.addListener(_refresh);
+    getSecure().then((v) {
+      if (mounted) setState(() => _secure = v);
+    });
+  }
+
+  @override
+  void dispose() {
+    MediaService.instance.saver.removeListener(_refresh);
+    super.dispose();
+  }
+
+  void _refresh() {
+    if (mounted) setState(() {});
+  }
+
+  /// توفير البيانات: بيفرض جودة «موفّرة» وتنزيل «يدوياً فقط»، وبيرجّع اختياراتك لما ينطفى.
+  Future<void> _setSaver(bool on) async {
+    try {
+      await MediaService.instance.setSaver(on);
+    } catch (_) {
+      if (mounted) showRasilSnack(context, 'تعذّر الحفظ. حاول مجدداً.');
+    }
+  }
+
+  /// «منع لقطات الشاشة»: بيتطبّق فوراً على شاشة رَسيل وبينحفظ.
+  Future<void> _setSecure(bool on) async {
+    setState(() => _secure = on);
+    await setSecure(on);
   }
 
   /// قائمة خيارات وحفظ الاختيار (إعدادات الوسائط).
@@ -34,6 +66,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     required String current,
     required Map<String, String> options,
   }) async {
+    if (MediaService.instance.saver.value) {
+      showRasilSnack(context, 'أوقف «توفير البيانات» أولاً لتغيير هذا الإعداد.');
+      return;
+    }
     final choice = await showModalBottomSheet<String>(
       context: context,
       backgroundColor: Colors.white,
@@ -174,34 +210,98 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (mounted) showRasilSnack(context, 'تم إلغاء الحظر');
   }
 
-  Future<void> _logout() async {
-    final ok = await showDialog<bool>(
+  /// تعديل اسمي (بيوصل للناس مع رسائلي الجاية).
+  Future<void> _editName() async {
+    final name = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: RasilPalette.creamTop,
-        title: Text('تسجيل الخروج', style: Theme.of(ctx).textTheme.titleLarge),
-        content: Text('هل تريد تسجيل الخروج من رَسيل؟',
-            style: Theme.of(ctx).textTheme.bodyLarge),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false), child: const Text('إلغاء')),
-          TextButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('خروج', style: TextStyle(color: Color(0xFFA9443D)))),
-        ],
-      ),
+      builder: (_) => _NameDialog(initial: AppSession.name),
     );
-    if (ok != true || !mounted) return;
+    if (name == null || !mounted) return;
+    if (name.length < 2) {
+      showRasilSnack(context, 'أدخل اسماً من حرفين على الأقل.');
+      return;
+    }
+    if (name == AppSession.name) return;
+    try {
+      await AppSession.setName(name);
+      if (!mounted) return;
+      setState(() {});
+      showRasilSnack(context, 'تم الحفظ');
+    } catch (_) {
+      if (mounted) showRasilSnack(context, 'تعذّر الحفظ. حاول مجدداً.');
+    }
+  }
+
+  /// بعد ما انمسح كل شي: منرجع لأول شاشة (تسجيل من جديد).
+  Future<void> _wipeAndExit({required bool dropPushToken}) async {
+    final ok = await AccountApi.wipeDevice(dropPushToken: dropPushToken);
+    if (!mounted) return;
+    if (!ok) {
+      showRasilSnack(context, 'تعذّر حذف بعض البيانات من هذا الجهاز. أعد تشغيل التطبيق.');
+    }
     Navigator.of(context).pushAndRemoveUntil(
       MaterialPageRoute<void>(builder: (_) => const SplashScreen()),
       (route) => false,
     );
   }
 
+  bool _leaving = false;
+
+  Future<void> _logout() async {
+    if (_leaving) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: RasilPalette.creamTop,
+        title: Text('تسجيل الخروج', style: Theme.of(ctx).textTheme.titleLarge),
+        content: Text(
+          'ستُحذف جميع رسائلك ومفاتيح التشفير والوسائط من هذا الجهاز، ولا يمكن استرجاعها. '
+          'ستحتاج إلى التسجيل من جديد لاستخدام رَسيل.',
+          style: Theme.of(ctx).textTheme.bodyLarge,
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false), child: const Text('إلغاء')),
+          TextButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('حذف وخروج', style: TextStyle(color: Color(0xFFA9443D)))),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    _leaving = true;
+    try {
+      await _wipeAndExit(dropPushToken: true);
+    } finally {
+      _leaving = false;
+    }
+  }
+
+  /// حذف الحساب من السيرفر نهائياً، وبعدها مسح الجهاز. إذا السيرفر ما حذف، ما منمسح شي.
+  Future<void> _deleteAccount() async {
+    if (_leaving) return;
+    final ok = await showDialog<bool>(context: context, builder: (_) => const _DeleteDialog());
+    if (ok != true || !mounted) return;
+    _leaving = true;
+    try {
+      try {
+        await AccountApi.deleteAccount();
+      } on ChatError catch (e) {
+        if (mounted) showRasilSnack(context, e.message);
+        return;
+      }
+      if (!mounted) return;
+      // الحساب انحذف من السيرفر (ورمز الإشعارات معه)
+      await _wipeAndExit(dropPushToken: false);
+    } finally {
+      _leaving = false;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
-    void soon(String m) => showRasilSnack(context, m);
+    final saver = MediaService.instance.saver.value;
     final name = AppSession.name.isEmpty ? 'اسمك هنا' : AppSession.name;
     return RasilPage(
       body: ListView(
@@ -213,7 +313,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: Column(
               children: [
                 GlassCard(
-                  onTap: () => soon('تعديل الملف الشخصي قريباً'),
+                  onTap: _editName,
                   padding: const EdgeInsets.all(14),
                   child: Row(
                     children: [
@@ -235,23 +335,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 const SizedBox(height: 14),
                 SettingRow(
-                  icon: Icons.dark_mode_outlined,
-                  title: 'المظهر',
-                  trailing: RasilSegmented(
-                    options: const ['فاتح', 'غامق'],
-                    index: 0,
-                    expand: false,
-                    height: 36,
-                    onChanged: (i) {
-                      if (i == 1) soon('المظهر الغامق قريباً');
-                    },
-                  ),
-                ),
-                SettingRow(
                   icon: Icons.notifications_none_rounded,
                   title: 'الإشعارات',
                   chevron: true,
-                  onTap: () => soon('إعدادات الإشعارات قريباً'),
+                  onTap: openNotificationSettings,
                 ),
                 SettingRow(
                   icon: Icons.shield_outlined,
@@ -262,6 +349,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 SettingRow(
                   icon: Icons.high_quality_outlined,
                   title: 'جودة الصور والفيديو المرسلة',
+                  subtitle: saver ? 'موفّرة (يفرضها توفير البيانات)' : null,
                   chevron: true,
                   onTap: () => _choose(
                     title: 'جودة ما ترسله. الجودة الأعلى أوضح لكنها تستهلك إنترنت أكثر عندك وعند المستلم.',
@@ -277,6 +365,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 SettingRow(
                   icon: Icons.download_for_offline_outlined,
                   title: 'التنزيل التلقائي للصور والصوتيات',
+                  subtitle: saver ? 'يدوياً فقط (يفرضه توفير البيانات)' : null,
                   chevron: true,
                   onTap: () => _choose(
                     title: 'الفيديو لا يُنزَّل تلقائياً أبداً، بل عند الضغط عليه.',
@@ -302,16 +391,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   onTap: _blocked,
                 ),
                 SettingRow(
+                  icon: Icons.screenshot_monitor_outlined,
+                  title: 'منع لقطات الشاشة',
+                  subtitle: 'يخفي محتوى رَسيل من لقطات الشاشة وقائمة التطبيقات الأخيرة',
+                  trailing: RasilSwitch(value: _secure, onChanged: _setSecure),
+                  onTap: () => _setSecure(!_secure),
+                ),
+                SettingRow(
                   icon: Icons.data_saver_off_outlined,
                   title: 'توفير البيانات',
-                  trailing: RasilSwitch(value: _saver, onChanged: (v) => setState(() => _saver = v)),
-                  onTap: () => setState(() => _saver = !_saver),
+                  subtitle: 'جودة موفّرة للإرسال، ولا تنزيل تلقائي للوسائط',
+                  trailing: RasilSwitch(value: saver, onChanged: _setSaver),
+                  onTap: () => _setSaver(!saver),
                 ),
                 SettingRow(
                   icon: Icons.info_outline_rounded,
                   title: 'عن رَسيل',
                   chevron: true,
-                  onTap: () => soon('رَسيل — نسخة تجريبية'),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(builder: (_) => const AboutScreen()),
+                  ),
                   // مخفي: ضغطة مطوّلة بتفتح «فحص التشفير»
                   onLongPress: () => Navigator.of(context).push(
                     MaterialPageRoute<void>(builder: (_) => const CryptoCheckScreen()),
@@ -323,11 +422,106 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   danger: true,
                   onTap: _logout,
                 ),
+                SettingRow(
+                  icon: Icons.delete_forever_outlined,
+                  title: 'حذف الحساب',
+                  danger: true,
+                  onTap: _deleteAccount,
+                ),
               ],
             ),
           ),
         ],
       ),
+    );
+  }
+}
+
+/// تعديل الاسم (الحقل بيملكه الحوار، فبينمسح بعد ما يتسكّر تماماً).
+class _NameDialog extends StatefulWidget {
+  const _NameDialog({required this.initial});
+
+  final String initial;
+
+  @override
+  State<_NameDialog> createState() => _NameDialogState();
+}
+
+class _NameDialogState extends State<_NameDialog> {
+  late final _ctrl = TextEditingController(text: widget.initial);
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('تعديل الاسم'),
+      content: TextField(
+        controller: _ctrl,
+        autofocus: true,
+        maxLength: 40,
+        decoration: const InputDecoration(hintText: 'اسمك'),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('إلغاء')),
+        TextButton(onPressed: () => Navigator.of(context).pop(_ctrl.text.trim()), child: const Text('حفظ')),
+      ],
+    );
+  }
+}
+
+/// تأكيد حذف الحساب: لازم يكتب «حذف».
+class _DeleteDialog extends StatefulWidget {
+  const _DeleteDialog();
+
+  @override
+  State<_DeleteDialog> createState() => _DeleteDialogState();
+}
+
+class _DeleteDialogState extends State<_DeleteDialog> {
+  final _ctrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    return AlertDialog(
+      backgroundColor: RasilPalette.creamTop,
+      title: Text('حذف الحساب', style: t.titleLarge),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            'سيُحذف حسابك من خادم رَسيل مع مفاتيحك العامة والرسائل التي تنتظر التسليم، '
+            'وستُحذف كل رسائلك من هذا الجهاز. لا يمكن التراجع عن ذلك.\n\nاكتب كلمة «حذف» للتأكيد:',
+            style: t.bodyLarge,
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _ctrl,
+            autofocus: true,
+            textAlign: TextAlign.center,
+            onChanged: (_) => setState(() {}),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('إلغاء')),
+        TextButton(
+          onPressed: _ctrl.text.trim() == 'حذف' ? () => Navigator.of(context).pop(true) : null,
+          child: const Text('حذف الحساب نهائياً', style: TextStyle(color: Color(0xFFA9443D))),
+        ),
+      ],
     );
   }
 }

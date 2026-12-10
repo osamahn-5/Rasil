@@ -2,16 +2,19 @@ name: بناء APK
 
 # البناء ما بيصير مع كل تعديل.
 # بيصير بس: (١) يدوي من زر Run workflow، أو (٢) إذا رسالة الـ commit فيها [build]
+# على main: بينشر إصدار تجريبي dev-N. على فروع claude/**: الـ APK بيطلع كـ artifact بس
+# (بدون إصدار، وبدون ما يلمس ترقيم dev-N).
 on:
   push:
-    branches: [main]
+    branches: [main, 'claude/**']
   workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: build-apk
+  # main متل قبل؛ كل فرع تاني إلو مجموعته (ما بيلغي بناء main)
+  group: ${{ github.ref == 'refs/heads/main' && 'build-apk' || format('build-apk-{0}', github.ref) }}
   cancel-in-progress: true
 
 jobs:
@@ -90,7 +93,7 @@ jobs:
             } > android/key.properties
             echo "✅ رح نوقّع بمفتاح رَسيل الثابت"
           else
-            echo "⚠️ ما في مفتاح توقيع، رح نوقّع بمفتاح التجربة"
+            echo "⚠️ ما في مفتاح توقيع: بناء الإصدار (release) رح يفشل (ما منوقّع بمفتاح التجربة)"
           fi
 
       # إعدادات Firebase للإشعارات (١.٧): من GitHub Secrets، وما بتنكتب بأي ملف بالريبو
@@ -104,6 +107,14 @@ jobs:
           if [ -n "$FIREBASE_APP_ID" ]; then echo "✅ الإشعارات رح تكون شغّالة"; else echo "⚠️ ما في إعدادات Firebase: النسخة بدون إشعارات"; fi
           set -o pipefail
           flutter build apk --release --target-platform android-arm64 2>&1 | tee -a /tmp/build.log
+
+      # فحوصات Kotlin (JVM، بدون موبايل). gradlew بيتولّد مع بناء فلاتر فوق.
+      - name: افحص كود Kotlin
+        working-directory: android
+        run: |
+          set -o pipefail
+          chmod +x gradlew
+          ./gradlew :app:testReleaseUnitTest --no-daemon 2>&1 | tee -a /tmp/build.log
 
       # إذا فشل: الأخطاء بتطلع كملاحظات عامة على الـ commit (لحتى Claude يقراها بدون تسجيل دخول)
       - name: لخّص الأخطاء
@@ -120,7 +131,17 @@ jobs:
             echo "::error title=build::$msg"
           done
 
+      # فروع غير main: الـ APK كـ artifact بس (مش إصدار)
+      - name: ارفع الـ APK كـ artifact (فروع غير main)
+        if: github.ref != 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rasil-${{ github.run_number }}-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 14
+
       - name: انشر الـ APK كإصدار تجريبي
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

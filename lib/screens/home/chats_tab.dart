@@ -6,11 +6,11 @@ import '../../services/messenger.dart';
 import '../../theme/rasil_palette.dart';
 import '../../theme/rasil_widgets.dart';
 import '../../widgets/common.dart';
+import '../../widgets/update_widgets.dart';
 import '../chat/chat_screen.dart';
 import '../more/requests_screen.dart';
 import '../more/search_screen.dart';
 import '../more/settings_screen.dart';
-import '../more/walkie_screen.dart';
 import 'home_shell.dart';
 
 /// قائمة الدردشات الحقيقية (١.٦ب): من الخزنة، وبتتحدّث لحالها مع كل رسالة.
@@ -66,7 +66,6 @@ class _ChatsTabState extends State<ChatsTab> {
 
   List<ChatSummary> get _visible => switch (_tab) {
         1 => _main.where((c) => c.contact.unread > 0).toList(),
-        2 => const <ChatSummary>[], // المجموعات بالمرحلة ٥
         _ => _main,
       };
 
@@ -97,7 +96,6 @@ class _ChatsTabState extends State<ChatsTab> {
               children: [
                 item('طلبات المراسلة', Icons.mark_chat_unread_outlined,
                     const RequestsScreen()),
-                item('اللاسلكي', Icons.settings_voice_outlined, const WalkieScreen()),
                 item('الإعدادات', Icons.settings_outlined, const SettingsScreen()),
               ],
             ),
@@ -112,9 +110,8 @@ class _ChatsTabState extends State<ChatsTab> {
     final t = Theme.of(context).textTheme;
     final visible = _visible;
     final requests = _requests;
-    return ListView(
-      padding: const EdgeInsets.only(bottom: kNavSpace),
-      children: [
+    // الراس (بحث، الحالة، الأقسام…) قليل؛ المحادثات (لحد ٥٠٠) بتنبنى بس لما تبيّن
+    final header = <Widget>[
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 10, 20, 4),
           child: SizedBox(
@@ -137,10 +134,11 @@ class _ChatsTabState extends State<ChatsTab> {
           ),
         ),
         const ConnectionBadge(),
+        const UpdateBanner(),
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
           child: RasilSegmented(
-            options: const ['الكل', 'غير مقروءة', 'مجموعات'],
+            options: const ['الكل', 'غير مقروءة'],
             index: _tab,
             onChanged: (i) => setState(() => _tab = i),
           ),
@@ -171,7 +169,6 @@ class _ChatsTabState extends State<ChatsTab> {
                 Text(
                   switch (_tab) {
                     1 => 'لا توجد رسائل غير مقروءة.',
-                    2 => 'المجموعات قريباً.',
                     _ => 'لا توجد محادثات بعد.',
                   },
                   textAlign: TextAlign.center,
@@ -190,15 +187,22 @@ class _ChatsTabState extends State<ChatsTab> {
               ],
             ),
           ),
-        for (final c in visible)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-            child: RealChatTile(
-              chat: c,
-              onTap: () => _push(ChatScreen(peer: c.contact.peer, title: c.contact.title)),
-            ),
+    ];
+    return ListView.builder(
+      padding: const EdgeInsets.only(bottom: kNavSpace),
+      itemCount: header.length + visible.length,
+      itemBuilder: (context, i) {
+        if (i < header.length) return header[i];
+        final c = visible[i - header.length];
+        return Padding(
+          key: ValueKey(c.contact.peer),
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+          child: RealChatTile(
+            chat: c,
+            onTap: () => _push(ChatScreen(peer: c.contact.peer, title: c.contact.title)),
           ),
-      ],
+        );
+      },
     );
   }
 }
@@ -249,7 +253,17 @@ class RealChatTile extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              Text(time == null ? '' : _when(time), style: t.bodySmall),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (chat.contact.muted) ...[
+                    const Icon(Icons.notifications_off_outlined,
+                        size: 14, color: RasilPalette.textSecondary, semanticLabel: 'مكتومة'),
+                    const SizedBox(width: 4),
+                  ],
+                  Text(time == null ? '' : _when(time), style: t.bodySmall),
+                ],
+              ),
               const SizedBox(height: 6),
               if (chat.contact.unread > 0)
                 CountBadge(chat.contact.unread)

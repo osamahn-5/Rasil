@@ -24,6 +24,10 @@ class AppSession {
   /// رقم الحساب بالسيرفر (بعد ما ينعمل الحساب).
   static String accountId = '';
 
+  /// الخزنة موجودة بس ما انفتحت (عطل مؤقت). ما منعتبر المستخدم مو مسجّل:
+  /// منعرض «أعد المحاولة» بدل التسجيل، لأنو التسجيل من جديد بيمحي هويته ورسائله.
+  static bool loadFailed = false;
+
   static bool get isRegistered =>
       accountId.isNotEmpty && verifiedPhone.isNotEmpty && name.isNotEmpty;
 
@@ -37,11 +41,15 @@ class AppSession {
     await _removeOldFile();
     try {
       final s = await _vault.invokeMapMethod<String, dynamic>('state');
+      loadFailed = false;
       if (s == null) return;
       verifiedPhone = (s['phone'] ?? '').toString();
       name = (s['name'] ?? '').toString();
       ticket = (s['ticket'] ?? '').toString();
       accountId = (s['account_id'] ?? '').toString();
+    } on PlatformException {
+      // الخزنة موجودة بس فتحها فشل (Keystore مشغول، ...): منطلب إعادة المحاولة
+      loadFailed = true;
     } catch (_) {
       // ما في خزنة (مثلاً بالفحص على الكمبيوتر): منبلّش فاضيين
     }
@@ -80,15 +88,28 @@ class AppSession {
     return (accountId: id, secret: secret);
   }
 
-  /// بيمسح كل شي (لنسجّل من جديد).
-  static Future<void> reset() async {
+  /// تعديل اسمي (بيوصل للناس مع رسائلي الجاية).
+  static Future<void> setName(String newName) async {
+    await _vault.invokeMethod<bool>('setName', {'name': newName});
+    name = newName;
+  }
+
+  /// بيمسح كل شي (لنسجّل من جديد): المفاتيح والرسائل والوسائط.
+  /// بيرجّع false إذا الخزنة ما انمسحت (الذاكرة بتنفضى بكل الأحوال).
+  static Future<bool> reset() async {
+    var ok = true;
     try {
       await _vault.invokeMethod<bool>('reset');
-    } catch (_) {}
+    } on MissingPluginException {
+      // بالفحص على الكمبيوتر ما في خزنة
+    } catch (_) {
+      ok = false;
+    }
     name = '';
     ticket = '';
     verifiedPhone = '';
     accountId = '';
+    return ok;
   }
 
   /// ملف الجلسة القديم (قبل ١.٤) كان غير مشفّر: منمسحه.

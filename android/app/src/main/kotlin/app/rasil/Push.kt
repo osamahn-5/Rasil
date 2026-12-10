@@ -395,11 +395,21 @@ object Push {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         @Suppress("DEPRECATION")
-        val b = if (Build.VERSION.SDK_INT >= 26) {
+        fun callBuilder() = if (Build.VERSION.SDK_INT >= 26) {
             android.app.Notification.Builder(ctx, CALL_CHANNEL)
         } else {
             android.app.Notification.Builder(ctx).setPriority(android.app.Notification.PRIORITY_MAX)
         }
+        // نسخة الشاشة المقفولة: بدون اسم المتصل
+        val public = callBuilder()
+            .setSmallIcon(R.drawable.ic_stat_rasil)
+            .setColor(0xFF2F7BFF.toInt())
+            .setContentTitle("رَسيل: مكالمة واردة")
+            .setCategory(android.app.Notification.CATEGORY_CALL)
+            .addAction(android.app.Notification.Action.Builder(null, "رفض", decline).build())
+            .addAction(android.app.Notification.Action.Builder(null, "رد", open("accept", 74)).build())
+            .build()
+        val b = callBuilder()
         b.setSmallIcon(R.drawable.ic_stat_rasil)
             .setColor(0xFF2F7BFF.toInt())
             .setContentTitle(name)
@@ -409,6 +419,8 @@ object Push {
             .setAutoCancel(true)
             .setContentIntent(incoming)
             .setFullScreenIntent(incoming, true)
+            .setVisibility(android.app.Notification.VISIBILITY_PRIVATE)
+            .setPublicVersion(public)
             .addAction(android.app.Notification.Action.Builder(null, "رفض", decline).build())
             .addAction(android.app.Notification.Action.Builder(null, "رد", open("accept", 74)).build())
         if (Build.VERSION.SDK_INT >= 26) b.setTimeoutAfter(RING_MS)
@@ -497,6 +509,9 @@ object Push {
         // محظور أو طلب مراسلة متجاهل: ما في إشعار. طلب جديد: عنوانه بيقول إنو طلب
         val state = (c?.get("state") as? Int) ?: Chat.STATE_OK
         if (state == Chat.STATE_BLOCKED) return
+        // محادثة مكتومة: الرسائل انحفظت وانعملها ack عادي، بس بلا إشعار (متل واتساب).
+        // المكالمات ما بتمر من هون (incomingCall)، فبترن حتى لو مكتومة.
+        if (c?.get("muted") == true) return
         val title = (c?.get("name") as? String)?.takeIf { it.isNotBlank() }
             ?: (c?.get("phone") as? String)
             ?: "رَسيل"

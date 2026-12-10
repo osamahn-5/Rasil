@@ -196,6 +196,8 @@ class MediaService {
 
   /// التنزيل التلقائي للصور والصوتيات: always / wifi / never.
   final ValueNotifier<String> auto = ValueNotifier('always');
+  /// توفير البيانات: بيفرض «موفّرة» و«يدوياً فقط»، ولما ينطفى بيرجّع اختيارات المستخدم.
+  final ValueNotifier<bool> saver = ValueNotifier(false);
   bool _prefsLoaded = false;
 
   Future<void> loadPrefs() async {
@@ -204,7 +206,36 @@ class MediaService {
     try {
       quality.value = await _call<String>('getPref', {'key': 'quality'}) ?? 'high';
       auto.value = await _call<String>('getPref', {'key': 'auto'}) ?? 'always';
+      saver.value = await _call<String>('getPref', {'key': 'saver'}) == '1';
     } catch (_) {}
+  }
+
+  @visibleForTesting
+  void resetPrefsForTest() {
+    _prefsLoaded = false;
+    quality.value = 'high';
+    auto.value = 'always';
+    saver.value = false;
+  }
+
+  /// تشغيل/إطفاء توفير البيانات (بينحفظ). Kotlin بيقرا «quality» مباشرة وقت الضغط،
+  /// فمنكتب القيمة المفروضة فعلاً، ومنحفظ اختيار المستخدم القديم لنرجّعه.
+  Future<void> setSaver(bool on) async {
+    await loadPrefs();
+    if (on == saver.value) return;
+    if (on) {
+      await _call<bool>('setPref', {'key': 'quality_prev', 'value': quality.value});
+      await _call<bool>('setPref', {'key': 'auto_prev', 'value': auto.value});
+      await setPref('quality', 'low');
+      await setPref('auto', 'never');
+    } else {
+      final q = await _call<String>('getPref', {'key': 'quality_prev'});
+      final a = await _call<String>('getPref', {'key': 'auto_prev'});
+      await setPref('quality', const {'high', 'medium', 'low'}.contains(q) ? q! : 'high');
+      await setPref('auto', const {'always', 'wifi', 'never'}.contains(a) ? a! : 'always');
+    }
+    await _call<bool>('setPref', {'key': 'saver', 'value': on ? '1' : '0'});
+    saver.value = on;
   }
 
   Future<void> setPref(String key, String value) async {

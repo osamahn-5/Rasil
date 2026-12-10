@@ -2,6 +2,10 @@ package app.rasil
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.sqlite.SQLiteDatabaseCorruptException
+import android.database.sqlite.SQLiteException
+import android.os.Build
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -17,6 +21,8 @@ import org.signal.libsignal.protocol.state.SignedPreKeyRecord
 import java.io.File
 import java.security.KeyStore
 import java.security.SecureRandom
+import java.security.UnrecoverableKeyException
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -30,8 +36,10 @@ import javax.crypto.spec.GCMParameterSpec
  *   (مفتاح الـ Keystore ما بيطلع من شريحة الأمان بالموبايل أبداً).
  * - جوّاها: مفاتيح Signal الخاصة، ورقم الحساب، وكلمة سر الجهاز، والاسم.
  *
- * إذا القاعدة أو مفتاحها خربوا (مثلاً بعد نقل التطبيق لموبايل تاني)، منمسح كل شي
+ * إذا القاعدة أو مفتاحها خربوا عن جد (مثلاً بعد نقل التطبيق لموبايل تاني)، منمسح كل شي
  * والمستخدم بيسجّل من جديد. أحسن من إنو نشتغل بمفاتيح ناقصة.
+ * بس أي عطل مؤقت (Keystore مشغول، قراءة ملف، ذاكرة...) ما بيمسح شي: الخطأ بيطلع
+ * لفلاتر وهي بتعرض «أعد المحاولة». المسح بيمحي الهوية وكل الرسائل، فلازم نكون متأكدين.
  */
 object Vault {
 
@@ -60,13 +68,47 @@ object Vault {
         val opened = try {
             openWith(dbFile, loadOrCreatePassphrase(keyFile, dbFile))
         } catch (e: Exception) {
-            // القاعدة أو المفتاح خربانين: منبلّش من جديد
+            // عطل مؤقت: ما منمسح شي، والخطأ بيرجع لفلاتر (بتعرض «أعد المحاولة»)
+            if (!isPermanent(e)) throw e
+            // القاعدة أو المفتاح خربانين عن جد: منبلّش من جديد
             wipeFiles(context)
             openWith(dbFile, loadOrCreatePassphrase(keyFile, dbFile))
         }
         createTables(opened)
         db = opened
         return opened
+    }
+
+    /** خراب أكيد ودايم بالمفتاح أو بالقاعدة (مش عطل مؤقت). */
+    private class VaultCorrupt(what: String, cause: Throwable? = null) : Exception(what, cause)
+
+    /**
+     * بس هدول بيعنوا إنو البيانات راحت عن جد وما في أمل نفتحها:
+     * - مفتاح الـ Keystore مش موجود أو انلغى نهائياً، أو ملف المفتاح مخربط؛
+     * - فك ملف المفتاح فشل بالتحقق (AEADBadTag = مفتاح تاني أو ملف خربان)؛
+     * - SQLCipher بيقول إنو الملف مش قاعدة (مفتاح غلط) أو القاعدة خربانة.
+     * أي شي تاني (Keystore مشغول، IO، ...) منعتبره مؤقت.
+     */
+    private val notADbCode = Regex("code 26(?![0-9])")
+
+    private fun isPermanent(e: Throwable): Boolean {
+        var t: Throwable? = e
+        var depth = 0
+        while (t != null && depth < 8) {
+            when (t) {
+                is VaultCorrupt, is KeyPermanentlyInvalidatedException, is AEADBadTagException,
+                is SQLiteDatabaseCorruptException -> return true
+                is SQLiteException -> {
+                    val m = t.message?.lowercase() ?: ""
+                    // SQLITE_NOTADB (26): المفتاح غلط أو الملف مش قاعدة.
+                    // (انتبه: «code 261» = BUSY_RECOVERY مؤقت، فمنطابق 26 بالضبط)
+                    if ("file is not a database" in m || "sqlite_notadb" in m || notADbCode.containsMatchIn(m)) return true
+                }
+            }
+            t = t.cause
+            depth++
+        }
+        return false
     }
 
     private fun openWith(file: File, passphrase: ByteArray): SQLiteDatabase {
@@ -81,7 +123,15 @@ object Vault {
         raw.fill(0)
         passphrase.fill(0)
         // بيتأكد إنو المفتاح صح (بيرمي خطأ إذا غلط)
-        d.rawQuery("SELECT count(*) FROM sqlite_master", arrayOf<String>()).use { it.moveToFirst() }
+        try {
+            d.rawQuery("SELECT count(*) FROM sqlite_master", arrayOf<String>()).use { it.moveToFirst() }
+        } catch (e: Exception) {
+            try {
+                d.close()
+            } catch (_: Exception) {
+            }
+            throw e
+        }
         return d
     }
 
@@ -103,9 +153,13 @@ object Vault {
 
     // ───────────── مفتاح القاعدة بـ Keystore ─────────────
 
-    private fun keystoreKey(): SecretKey {
+    /**
+     * مفتاح Keystore جديد لملف مفتاح جديد. ما في ملف مفتاح قديم، فأي مفتاح قديم
+     * بنفس الاسم ما إلو لزوم (وممكن يكون خربان): منمسحه ومنعمل واحد نضيف.
+     */
+    private fun newKeystoreKey(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (ks.getKey(KEYSTORE_ALIAS, null) as? SecretKey)?.let { return it }
+        if (ks.containsAlias(KEYSTORE_ALIAS)) ks.deleteEntry(KEYSTORE_ALIAS)
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         gen.init(
             KeyGenParameterSpec.Builder(
@@ -120,22 +174,59 @@ object Vault {
         return gen.generateKey()
     }
 
+    /**
+     * مفتاح الـ Keystore الموجود (لفك ملف مفتاح موجود). ما منعمل واحد جديد هون:
+     * إذا راح، الملف ما عاد بينفك أبداً (خراب دايم).
+     */
+    private fun existingKeystoreKey(): SecretKey {
+        var last: UnrecoverableKeyException? = null
+        for (attempt in 1..3) {
+            val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            try {
+                return ks.getKey(KEYSTORE_ALIAS, null) as? SecretKey
+                    ?: throw VaultCorrupt("keystore_key_missing")
+            } catch (e: UnrecoverableKeyException) {
+                // أحياناً الـ Keystore بيرجّع هالخطأ لعطل مؤقت: منجرّب كمان مرتين
+                if (isTransientKeystore(e)) throw IllegalStateException("keystore_busy", e)
+                last = e
+                if (attempt < 3) Thread.sleep(150L * attempt)
+            }
+        }
+        throw VaultCorrupt("keystore_key_unrecoverable", last)
+    }
+
+    /** أندرويد ١٣+ بيقلنا صراحةً إذا خطأ الـ Keystore مؤقت. */
+    private fun isTransientKeystore(e: Throwable): Boolean {
+        if (Build.VERSION.SDK_INT < 33) return false
+        var t: Throwable? = e
+        while (t != null) {
+            if (t is KeyPermanentlyInvalidatedException) return false
+            if (t is android.security.KeyStoreException && t.isTransientFailure) return true
+            t = t.cause
+        }
+        return false
+    }
+
     /** بيقرا مفتاح القاعدة (بيفكه بالـ Keystore)، أو بيعمل واحد جديد لقاعدة جديدة. */
     private fun loadOrCreatePassphrase(keyFile: File, dbFile: File): ByteArray {
         if (keyFile.exists()) {
+            // خطأ قراءة (IO) = مؤقت، بيطلع متل ما هو
             val blob = keyFile.readBytes()
-            val ivLen = blob[0].toInt()
+            // الصيغة: [طول IV][IV][مشفّر ٣٢ بايت + ١٦ تحقق]
+            val ivLen = if (blob.isNotEmpty()) blob[0].toInt() else -1
+            if (ivLen < 12 || ivLen > 32 || blob.size < 1 + ivLen + 17) throw VaultCorrupt("key_file_malformed")
             val iv = blob.copyOfRange(1, 1 + ivLen)
             val ct = blob.copyOfRange(1 + ivLen, blob.size)
             val c = Cipher.getInstance("AES/GCM/NoPadding")
-            c.init(Cipher.DECRYPT_MODE, keystoreKey(), GCMParameterSpec(128, iv))
+            // KeyPermanentlyInvalidatedException من init، وAEADBadTagException من doFinal = دايم
+            c.init(Cipher.DECRYPT_MODE, existingKeystoreKey(), GCMParameterSpec(128, iv))
             return c.doFinal(ct)
         }
         // ما في مفتاح: أي قاعدة قديمة ما عاد فينا نفتحها
         dbFile.delete()
         val pass = ByteArray(32).also { random.nextBytes(it) }
         val c = Cipher.getInstance("AES/GCM/NoPadding")
-        c.init(Cipher.ENCRYPT_MODE, keystoreKey())
+        c.init(Cipher.ENCRYPT_MODE, newKeystoreKey())
         val iv = c.iv
         val ct = c.doFinal(pass)
         val tmp = File(keyFile.parentFile, "$KEY_FILE.tmp")

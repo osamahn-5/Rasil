@@ -210,10 +210,14 @@ class SettingRow extends StatelessWidget {
     this.onLongPress,
     this.danger = false,
     this.chevron = false,
+    this.subtitle,
   });
 
   final IconData icon;
   final String title;
+
+  /// سطر شرح صغير تحت العنوان (اختياري).
+  final String? subtitle;
   final Widget? trailing;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
@@ -238,21 +242,35 @@ class SettingRow extends StatelessWidget {
             borderRadius: BorderRadius.circular(20),
             onTap: onTap,
             onLongPress: onLongPress,
-            child: SizedBox(
-              height: 58,
+            child: ConstrainedBox(
+              // بدون شرح: نفس الارتفاع الثابت؛ مع شرح: بيكبر حسب النص
+              constraints: subtitle == null
+                  ? const BoxConstraints.tightFor(height: 58)
+                  : const BoxConstraints(minHeight: 58),
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
+                padding: EdgeInsets.symmetric(horizontal: 16, vertical: subtitle == null ? 0 : 10),
                 child: Row(
                   children: [
                     Icon(icon, color: color, size: 22),
                     const SizedBox(width: 14),
                     Expanded(
-                      child: Text(
-                        title,
-                        style: Theme.of(context)
-                            .textTheme
-                            .titleMedium
-                            ?.copyWith(color: color),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            title,
+                            style: Theme.of(context)
+                                .textTheme
+                                .titleMedium
+                                ?.copyWith(color: color),
+                          ),
+                          if (subtitle != null)
+                            Text(
+                              subtitle!,
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                        ],
                       ),
                     ),
                     if (trailing != null) trailing!,

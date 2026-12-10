@@ -8,7 +8,8 @@ plugins {
 }
 
 // مفتاح التوقيع: GitHub Actions بتكتب key.properties من GitHub Secrets.
-// إذا الملف مش موجود، منوقّع بمفتاح التجربة (debug).
+// إذا الملف مش موجود: نسخ التجربة (debug) عادي، بس بناء الإصدار (release) بيفشل
+// (ما منوقّع نسخة release بمفتاح التجربة بدون ما حدا ينتبه).
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("key.properties")
 val hasReleaseKey = keystorePropertiesFile.exists()
@@ -83,11 +84,31 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            signingConfig = if (hasReleaseKey) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
+            // بدون key.properties ما في توقيع هون، والفحص تحت بيوقّف البناء برسالة واضحة
+            if (hasReleaseKey) {
+                signingConfig = signingConfigs.getByName("release")
             }
+        }
+    }
+}
+
+// بناء release بدون مفتاح التوقيع: منوقّف من الأول برسالة واضحة.
+// (فحوصات الوحدة متل testReleaseUnitTest ما بتحتاج توقيع، فما منوقّفها)
+if (!hasReleaseKey) {
+    gradle.taskGraph.whenReady {
+        val wantsRelease = allTasks.any { t ->
+            t.project == project &&
+                t.name.contains("Release") &&
+                !t.name.contains("UnitTest") && !t.name.contains("AndroidTest") &&
+                (t.name.startsWith("assemble") || t.name.startsWith("bundle") ||
+                    t.name.startsWith("package") || t.name.startsWith("install"))
+        }
+        if (wantsRelease) {
+            throw GradleException(
+                "Release build needs android/key.properties (signing key). " +
+                    "It is missing, and release builds are never signed with the debug key. " +
+                    "Create key.properties (storeFile, storePassword, keyAlias, keyPassword) or build with --debug."
+            )
         }
     }
 }
@@ -118,4 +139,6 @@ dependencies {
     implementation("androidx.media3:media3-ui:1.11.1")
     implementation("androidx.core:core:1.17.0")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
+    // فحوصات Kotlin على الكمبيوتر (JVM بس، بدون موبايل): ./gradlew :app:testDebugUnitTest
+    testImplementation("junit:junit:4.13.2")
 }

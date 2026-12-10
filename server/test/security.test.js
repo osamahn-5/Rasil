@@ -357,3 +357,77 @@ async function hmacHex(key, text) {
   const s = await crypto.subtle.sign('HMAC', k, new TextEncoder().encode(text));
   return [...new Uint8Array(s)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
+
+describe('لوحة التحكم', () => {
+  async function accessSetup() {
+    const kp = await crypto.subtle.generateKey(
+      { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+      true,
+      ['sign', 'verify'],
+    );
+    const jwk = await crypto.subtle.exportKey('jwk', kp.publicKey);
+    const team = 'https://rasil-team.cloudflareaccess.com';
+    const kid = 'k-' + crypto.randomUUID();
+    env.ACCESS_TEAM_DOMAIN = team;
+    env.ACCESS_AUD = 'aud-123';
+    const realFetch = globalThis.fetch;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url;
+      if (url === team + '/cdn-cgi/access/certs') return new Response(JSON.stringify({ keys: [{ ...jwk, kid }] }));
+      return realFetch(input, init);
+    });
+    const enc = (o) => btoa(JSON.stringify(o)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const sign = async (payload, key = kp.privateKey) => {
+      const h = enc({ alg: 'RS256', kid, typ: 'JWT' });
+      const p = enc(payload);
+      const sig = new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(h + '.' + p)));
+      let s = '';
+      for (const b of sig) s += String.fromCharCode(b);
+      return h + '.' + p + '.' + btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    };
+    const t = Math.floor(Date.now() / 1000);
+    const good = { aud: ['aud-123'], iss: team, exp: t + 600, iat: t, email: 'owner@example.com' };
+    return { sign, good, team };
+  }
+
+  it('بدون توقيع Access صحيح: مقفولة', async () => {
+    const { sign, good } = await accessSetup();
+    const open = (tok) => exports.default.fetch(BASE + '/admin', { headers: tok ? { 'cf-access-jwt-assertion': tok } : {} });
+    expect((await open(null)).status).toBe(404);
+    expect((await open(await sign({ ...good, aud: ['other'] }))).status).toBe(404);
+    expect((await open(await sign({ ...good, exp: 1 }))).status).toBe(404);
+    const other = await crypto.subtle.generateKey(
+      { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+      true,
+      ['sign'],
+    );
+    expect((await open(await sign(good, other.privateKey))).status).toBe(404);
+    const ok = await open(await sign(good));
+    expect(ok.status).toBe(200);
+    expect(await ok.text()).toContain('لوحة تحكم رَسيل');
+  });
+
+  it('الحظر من اللوحة بيسكّر اتصال المحظور وبيمنعه', async () => {
+    const { sign, good } = await accessSetup();
+    const a = await newAccount();
+    const s = await connect(a);
+    await s.wait((f) => f.t === 'ready');
+    const form = new FormData();
+    form.set('target', a.phone);
+    const r = await exports.default.fetch(BASE + '/admin/ban', {
+      method: 'POST',
+      body: form,
+      headers: { 'cf-access-jwt-assertion': await sign(good), origin: BASE },
+    });
+    expect(await r.text()).toContain('تم حظر');
+    await sleep(100);
+    expect(s.closed).toBe(4001);
+    expect((await call('/v1/inbox', { auth: a, body: {} })).status).toBe(401);
+    const bad = await exports.default.fetch(BASE + '/admin/unban', {
+      method: 'POST',
+      body: form,
+      headers: { 'cf-access-jwt-assertion': await sign(good), origin: 'https://evil.example' },
+    });
+    expect(bad.status).toBe(403);
+  });
+});

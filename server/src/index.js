@@ -12,6 +12,7 @@
 export { Mailbox } from './mailbox.js';
 import { accountCreate, accountDelete } from './account.js';
 import { reportUser } from './report.js';
+import { admin } from './admin.js';
 import { inboxPull } from './inbox.js';
 import { media } from './media.js';
 import { turnCredentials } from './turn.js';
@@ -83,6 +84,11 @@ export default {
         },
         db && mailbox ? 200 : 503,
       );
+    }
+
+    // لوحة التحكم (محمية بـ Cloudflare Access، ومقفولة إذا ما انضبطت)
+    if (url.pathname === '/admin' || url.pathname.startsWith('/admin/')) {
+      return admin(request, env, url.pathname);
     }
 
     // الدفعة ٢: الملفات المشفّرة (صور، فيديو، صوتيات) بمخزن R2

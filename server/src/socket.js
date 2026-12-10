@@ -12,6 +12,8 @@
 import { authenticate } from './account.js';
 import { fail, sha256 } from './register.js';
 
+const seenToday = new Map(); // id → آخر يوم سجّلناه (بذاكرة هالنسخة)
+
 export async function openSocket(request, env) {
   if ((request.headers.get('upgrade') || '').toLowerCase() !== 'websocket') {
     return fail('expected_websocket', 426);
@@ -29,6 +31,22 @@ export async function openSocket(request, env) {
 
   const who = await authenticate(request, env);
   if (!who) return fail('unauthorized', 401);
+
+  // «نشط اليوم» للوحة التحكم: كتابة وحدة لكل حساب باليوم بالكتير (اليوم بس، مش الوقت)
+  const today = new Date().toISOString().slice(0, 10);
+  if (seenToday.get(who.id) !== today) {
+    if (seenToday.size > 10000) seenToday.clear();
+    seenToday.set(who.id, today);
+    try {
+      await env.DB.prepare(
+        'UPDATE accounts SET last_seen_day = ? WHERE id = ? AND (last_seen_day IS NULL OR last_seen_day != ?)',
+      )
+        .bind(today, who.id, today)
+        .run();
+    } catch {
+      // مش مهم
+    }
+  }
 
   // منبعت الطلب لصندوق صاحب الحساب، بدون كلمة السر
   const headers = new Headers(request.headers);

@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:flutter/widgets.dart';
 
 import '../data/session.dart';
+import 'device.dart' show listenDeviceEvents;
 import 'server_check.dart' show kServerUrl;
 
 /// حالة الاتصال بالسيرفر.
@@ -52,7 +53,7 @@ class RasilConnection with WidgetsBindingObserver {
   final StreamController<Map<String, dynamic>> _frames = StreamController.broadcast();
   Stream<Map<String, dynamic>> get frames => _frames.stream;
 
-  bool get isOnline => _ws != null && state.value == ConnState.online;
+  bool get isOnline => (_ws != null || debugSink != null) && state.value == ConnState.online;
 
   /// إذا التطبيق قدّام المستخدم والاتصال مقطوع، منرجع نتصل فوراً (بدون انتظار).
   void wake() {
@@ -62,8 +63,88 @@ class RasilConnection with WidgetsBindingObserver {
     _connect();
   }
 
+  // ───── رجع النت (من أندرويد) ─────
+
+  static const _netUpDebounce = Duration(seconds: 1);
+  // محاولة جارية أقدم من هيك على الأغلب عالقة عالشبكة القديمة: منبدّلها
+  static const _staleAttempt = Duration(seconds: 3);
+  Timer? _netUpTimer;
+  DateTime? _inflightSince;
+
+  /// أندرويد قال «في نت» (رجع، أو تغيّرت الشبكة). منستنّى ثانية (بتجي ورا بعض)،
+  /// وإذا التطبيق قدّامنا ومش متصلين: منلغي الانتظار ومنتصل فوراً.
+  void netUp() {
+    _netUpTimer?.cancel();
+    _netUpTimer = Timer(_netUpDebounce, _onNetUp);
+  }
+
+  void _onNetUp() {
+    if (!_started || !_wanted) return;
+    final ws = _ws;
+    if (ws != null) {
+      // متصلين: الشبكة تغيّرت، فممكن الخط القديم مات. «ping» وحدة بتكشفه خلال ١٠ ثواني
+      // بدل ما نستنّى دورة الـ ٢٥ ثانية (بس إذا ما في وحدة ناطرة أصلاً).
+      if (state.value == ConnState.online && !(_pongTimer?.isActive ?? false)) {
+        try {
+          ws.add('ping');
+          _pongTimer = Timer(_pongWait, () => _lost(ws));
+        } catch (_) {
+          _lost(ws);
+        }
+      }
+      return;
+    }
+    if (_connecting) {
+      final since = _inflightSince;
+      if (since != null && DateTime.now().difference(since) < _staleAttempt) return;
+      // محاولة قديمة معلّقة: منتركها (بتتسكّر لحالها لما تخلص) ومنبلّش جديدة
+      _generation++;
+      _inflight = 0;
+    }
+    _attempt = 0;
+    _retryTimer?.cancel();
+    _reconnectNow();
+  }
+
+  void _reconnectNow() {
+    final hook = debugReconnectHook;
+    if (hook != null) {
+      hook();
+      return;
+    }
+    _connect();
+  }
+
+  // ───── للفحوصات بس ─────
+
+  /// بدل الاتصال الحقيقي بالفحص.
+  @visibleForTesting
+  void Function()? debugReconnectHook;
+
+  /// كل شي بينبعت بيروح هون بالفحص (والجواب = انبعت؟).
+  @visibleForTesting
+  bool Function(Map<String, dynamic> msg)? debugSink;
+
+  /// منسمع لأوامر أندرويد (netUp) بدون start().
+  @visibleForTesting
+  void debugListenDevice() => listenDeviceEvents(onNetUp: netUp);
+
+  /// إطار كأنو جاي من السيرفر.
+  @visibleForTesting
+  void debugInject(Map<String, dynamic> frame) => _frames.add(frame);
+
+  /// منحط حالة الاتصال بالفحص (بلّش، قدّام المستخدم، متصل أو لا).
+  @visibleForTesting
+  void debugSetState({required bool started, required bool wanted, ConnState conn = ConnState.connecting}) {
+    _started = started;
+    _wanted = wanted;
+    state.value = conn;
+  }
+
   /// بيبعت للسيرفر. بيرجّع false إذا ما في اتصال جاهز.
   bool send(Map<String, dynamic> msg) {
+    final sink = debugSink;
+    if (sink != null) return sink(msg);
     final ws = _ws;
     if (ws == null || state.value != ConnState.online) return false;
     try {
@@ -99,8 +180,21 @@ class RasilConnection with WidgetsBindingObserver {
     if (!autoStart || _started) return;
     _started = true;
     WidgetsBinding.instance.addObserver(this);
+    listenDeviceEvents(onNetUp: netUp);
     _wanted = true;
     _connect();
+  }
+
+  /// تسجيل الخروج / حذف الحساب: منسكّر الاتصال وما منرجع نتصل لحد start() جديدة.
+  void stop() {
+    _wanted = false;
+    _retryTimer?.cancel();
+    _netUpTimer?.cancel();
+    _drop();
+    _inflight = 0;
+    state.value = ConnState.idle;
+    if (_started) WidgetsBinding.instance.removeObserver(this);
+    _started = false;
   }
 
   @override
@@ -130,6 +224,7 @@ class RasilConnection with WidgetsBindingObserver {
     state.value = ConnState.connecting;
     final gen = ++_generation;
     _inflight = gen;
+    _inflightSince = DateTime.now();
     try {
       final creds = await AppSession.credentials();
       if (creds == null) {

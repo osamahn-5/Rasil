@@ -3,10 +3,12 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'data/session.dart';
 import 'screens/auth/splash_screen.dart';
+import 'screens/auth/vault_error_screen.dart';
 import 'screens/call/call_screen.dart';
 import 'screens/home/home_shell.dart';
 import 'services/calls.dart';
 import 'theme/rasil_theme.dart';
+import 'widgets/update_widgets.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -33,8 +35,15 @@ class RasilApp extends StatelessWidget {
         GlobalCupertinoLocalizations.delegate,
       ],
       theme: RasilTheme.light(),
+      // نسخة قديمة كتير (السيرفر قال): شاشة «يجب التحديث» فوق كل شي
+      builder: (context, child) => UpdateGate(child: child ?? const SizedBox.shrink()),
       // إذا مسجّل من قبل، منفوت عالمحادثات مباشرة
-      home: AppSession.isRegistered ? const HomeShell() : const SplashScreen(),
+      // إذا الخزنة ما انفتحت: «أعد المحاولة» (مش تسجيل جديد بيمحي الهوية)
+      home: AppSession.loadFailed
+          ? const VaultErrorScreen()
+          : AppSession.isRegistered
+              ? const HomeShell()
+              : const SplashScreen(),
     );
   }
 }

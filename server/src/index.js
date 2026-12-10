@@ -10,16 +10,18 @@
 // قاعدة: ما منسجّل عناوين IP ولا محتوى ولا مين حكى مع مين.
 
 export { Mailbox } from './mailbox.js';
-import { accountCreate } from './account.js';
+import { accountCreate, accountDelete } from './account.js';
+import { reportUser } from './report.js';
+import { admin } from './admin.js';
 import { inboxPull } from './inbox.js';
 import { media } from './media.js';
 import { turnCredentials } from './turn.js';
 import { pushReady } from './push.js';
-import { keysBundle } from './keys.js';
+import { keysBundle, keysStatus, keysUpload } from './keys.js';
 import { openSocket } from './socket.js';
-import { cleanup, registerStart, registerVerify, setupWebhook, telegramWebhook } from './register.js';
+import { cleanup, ipAllowed, registerStart, registerVerify, setupWebhook, telegramWebhook } from './register.js';
 
-const VERSION = '0.9.2';
+const VERSION = '0.11.0';
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -35,9 +37,9 @@ function json(data, status = 200) {
 async function checkDb(env) {
   try {
     const row = await env.DB.prepare(
-      "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('accounts','signed_prekeys','kyber_prekeys','one_time_prekeys','verify_sessions','rate_limits','stats_daily')",
+      "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('accounts','signed_prekeys','kyber_prekeys','one_time_prekeys','verify_sessions','rate_limits','stats_daily','reports')",
     ).first();
-    if (row?.n !== 7) return false;
+    if (row?.n !== 8) return false;
     // جداول ١.٤ (كلمة سر الجهاز)
     await env.DB.prepare('SELECT auth_hash FROM accounts LIMIT 0').run();
     return true;
@@ -61,7 +63,10 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === 'GET' && url.pathname === '/health') {
-      const [db, mailbox] = await Promise.all([checkDb(env), checkMailbox(env)]);
+      // الفحص العادي خفيف (قراءة وحدة). فحص الصندوق (كتابة ومسح) بس مع ?deep=1 ومحدود بالعنوان.
+      const deep = url.searchParams.get('deep') === '1';
+      if (deep && !(await ipAllowed(env, request))) return json({ ok: false, error: 'too_many_requests' }, 429);
+      const [db, mailbox] = await Promise.all([checkDb(env), deep ? checkMailbox(env) : Promise.resolve(true)]);
       return json(
         {
           ok: db && mailbox,
@@ -70,6 +75,7 @@ export default {
           version: VERSION,
           db,
           mailbox,
+          deep,
           bot: !!env.TELEGRAM_BOT_TOKEN,
           push: pushReady(env),
           media: !!env.MEDIA,
@@ -78,6 +84,11 @@ export default {
         },
         db && mailbox ? 200 : 503,
       );
+    }
+
+    // لوحة التحكم (محمية بـ Cloudflare Access، ومقفولة إذا ما انضبطت)
+    if (url.pathname === '/admin' || url.pathname.startsWith('/admin/')) {
+      return admin(request, env, url.pathname);
     }
 
     // الدفعة ٢: الملفات المشفّرة (صور، فيديو، صوتيات) بمخزن R2
@@ -110,6 +121,14 @@ export default {
           return accountCreate(request, env);
         case '/v1/keys/bundle':
           return keysBundle(request, env);
+        case '/v1/keys/status':
+          return keysStatus(request, env);
+        case '/v1/keys/upload':
+          return keysUpload(request, env);
+        case '/v1/account/delete':
+          return accountDelete(request, env);
+        case '/v1/report':
+          return reportUser(request, env);
         case '/v1/inbox':
           return inboxPull(request, env);
         case '/tg/webhook':

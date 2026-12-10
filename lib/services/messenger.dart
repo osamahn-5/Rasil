@@ -145,14 +145,19 @@ class Messenger with WidgetsBindingObserver {
   /// تعديل رسالتي (خلال ٢٤ ساعة).
   Future<bool> edit(String peer, String id, String text) async {
     final ok = await ChatStore.editMessage(peer, id, text);
+    touch([id]);
     _changed();
     if (ok) pump();
     return ok;
   }
 
   /// حذف رسالتي عند الجميع (خلال ٢٤ ساعة).
-  Future<bool> deleteForAll(String peer, String id) async {
+  /// [unsend]: الرسالة لسا «انبعتت» وما وصلت: منطلب من السيرفر كمان يشيلها من صندوقه
+  /// (فما بتوصل أبداً). الحذف المشفّر بينبعت متل العادة (السيرفر القديم بيتجاهل unsend).
+  Future<bool> deleteForAll(String peer, String id, {bool unsend = false}) async {
     final ok = await ChatStore.deleteForAll(peer, id);
+    if (ok && unsend) RasilConnection.instance.send({'t': 'unsend', 'to': peer, 'id': id});
+    touch([id]);
     _changed();
     if (ok) pump();
     return ok;
@@ -161,6 +166,7 @@ class Messenger with WidgetsBindingObserver {
   /// حذف رسالة من عندي بس.
   Future<void> deleteForMe(String peer, String id) async {
     await ChatStore.deleteForMe(peer, id);
+    touch([id]);
     _changed();
   }
 
@@ -168,6 +174,16 @@ class Messenger with WidgetsBindingObserver {
     await ChatStore.accept(peer);
     peersChanged();
     _changed();
+  }
+
+  /// تحقّقت من رمز الأمان (أو أكّدت الجديد): الرسائل الموقوفة بترجع تنبعت.
+  Future<bool> setSafety(String peer, bool verified) async {
+    final ok = await ChatStore.setSafety(peer, verified);
+    if (ok) {
+      _changed();
+      unawaited(pump());
+    }
+    return ok;
   }
 
   Future<void> setBlocked(String peer, bool blocked) async {
@@ -213,15 +229,129 @@ class Messenger with WidgetsBindingObserver {
     RasilConnection.instance.send({'t': 'privacy', 'seen': policy});
   }
 
-  /// «عم يكتب» لشخص (الشاشة بتنظّم كل قديش).
-  void sendTyping(String peer, bool on, {bool voice = false}) {
-    RasilConnection.instance.send({'t': 'typing', 'to': peer, 'on': on, if (voice) 'a': 'voice'});
+  // «عم يكتب» (توفير للسيرفر): منبعت بس لشخص منعرف إنو متصل هلأ.
+  // إذا ما منعرف (أو مخبّي حالته) منبعت مرة كل ١٠ ثواني بالكتير، وإذا منعرف إنو مش متصل ما منبعت.
+  static const typingUnknownEvery = Duration(seconds: 10);
+  final Map<String, DateTime> _typingSentAt = {};
+  final Set<String> _typingActive = {};
+
+  /// «عم يكتب» لشخص (الشاشة بتنظّم كل قديش، وهون منقرّر إذا بيستاهل ينبعت أصلاً).
+  /// بيرجّع true إذا انبعت فعلاً.
+  bool sendTyping(String peer, bool on, {bool voice = false, DateTime? now}) {
+    if (!on) {
+      // «وقف»: بس إذا كنا بعتنا «عم يكتب» قبلها
+      if (!_typingActive.remove(peer)) return false;
+      _typingSentAt.remove(peer);
+      return RasilConnection.instance.send({'t': 'typing', 'to': peer, 'on': false});
+    }
+    final t = now ?? DateTime.now();
+    final p = presence.value[peer];
+    if (p != null && !p.hidden && !p.online) return false; // مش متصل: ما حدا رح يشوفها
+    if (p == null || p.hidden) {
+      final last = _typingSentAt[peer];
+      if (last != null && t.difference(last) < typingUnknownEvery) return false;
+    }
+    final ok = RasilConnection.instance.send({'t': 'typing', 'to': peer, 'on': true, if (voice) 'a': 'voice'});
+    if (ok) {
+      _typingSentAt[peer] = t;
+      _typingActive.add(peer);
+    }
+    return ok;
   }
 
-  /// منسأل السيرفر: متصل؟ آخر ظهور؟ (طلب صغير، والجواب بيجي على presence)
-  void askPresence(String peer) {
-    RasilConnection.instance.send({'t': 'presence', 'of': peer});
+  // ───── متصل / آخر ظهور: اشتراك (السيرفر الجديد بيدفع التغييرات لحاله) ─────
+
+  /// المحادثة يلي مشتركين بحالتها هلأ (وحدة بس).
+  String? _presenceSub;
+
+  /// انبعت الاشتراك على الاتصال الحالي؟ (بيرجع false مع كل انقطاع)
+  bool _presenceSubSent = false;
+
+  /// كم جواب لسا ناطرينه (كل طلب إله جواب واحد). أي إطار زيادة = دفعة من السيرفر.
+  int _presenceAwaiting = 0;
+
+  /// السيرفر بيدفع التغييرات (شفنا دفعة وحدة على الأقل): ما عاد في داعي نسأل كل شوي.
+  bool _presencePushes = false;
+
+  Timer? _presencePoll;
+
+  /// دقايق من آخر طلب اشتراك (العدّاد بيمشي كل دقيقة، محلياً بس).
+  int _presenceTicks = 0;
+
+  static const _presenceTick = Duration(minutes: 1);
+
+  /// كل دقيقتين: إذا السيرفر قديم (ما بيدفع)، أو الشخص ظاهر «متصل» (الخط الميت بينكشف متأخر عند السيرفر).
+  static const presencePollTicks = 2;
+
+  /// الاشتراك عند السيرفر بيعيش ١٠ دقايق: منجدّده كل ٥.
+  static const presenceRenewTicks = 5;
+
+  @visibleForTesting
+  String? get presenceSubscribed => _presenceSub;
+
+  @visibleForTesting
+  bool get presencePushes => _presencePushes;
+
+  /// للفحوصات: منرجّع حالة الاشتراك و«عم يكتب» لأولها.
+  @visibleForTesting
+  void debugResetPresence() {
+    _presencePoll?.cancel();
+    _presencePoll = null;
+    _presenceSub = null;
+    _presenceSubSent = false;
+    _presenceAwaiting = 0;
+    _presenceTicks = 0;
+    _presencePushes = false;
+    _typingSentAt.clear();
+    _typingActive.clear();
+    presence.value = const {};
   }
+
+  /// فتحنا محادثة (أو رجعنا لها): منشترك بحالة الشخص.
+  void subscribePresence(String peer) {
+    if (_presenceSub != null && _presenceSub != peer) unsubscribePresence(_presenceSub!);
+    if (_presenceSub == peer && _presenceSubSent) return; // مشتركين على هالاتصال
+    _presenceSub = peer;
+    _sendPresenceSub();
+    _presencePoll?.cancel();
+    _presencePoll = Timer.periodic(_presenceTick, (_) => _pollPresence());
+  }
+
+  /// طلعنا من المحادثة: منلغي الاشتراك.
+  void unsubscribePresence(String peer) {
+    if (_presenceSub != peer) return;
+    _presencePoll?.cancel();
+    _presencePoll = null;
+    if (_presenceSubSent) RasilConnection.instance.send({'t': 'presence', 'of': peer, 'sub': false});
+    _presenceSub = null;
+    _presenceSubSent = false;
+    _presenceAwaiting = 0;
+  }
+
+  void _sendPresenceSub() {
+    final peer = _presenceSub;
+    if (peer == null) return;
+    if (RasilConnection.instance.send({'t': 'presence', 'of': peer, 'sub': true})) {
+      _presenceSubSent = true;
+      _presenceAwaiting++;
+      _presenceTicks = 0;
+    }
+  }
+
+  void _pollPresence() {
+    final peer = _presenceSub;
+    if (peer == null || !_foreground) return;
+    _presenceTicks++;
+    final p = presence.value[peer];
+    final shownOnline = p != null && !p.hidden && p.online;
+    if (_presenceTicks >= presenceRenewTicks ||
+        (_presenceTicks >= presencePollTicks && (!_presencePushes || shownOnline))) {
+      _sendPresenceSub();
+    }
+  }
+
+  /// منسأل السيرفر: متصل؟ آخر ظهور؟ (هلأ = اشتراك؛ السيرفر القديم بيعتبره سؤال عادي)
+  void askPresence(String peer) => subscribePresence(peer);
 
   void _setTyping(String peer, bool on, {bool voice = false}) {
     if (on && voice) {
@@ -248,6 +378,32 @@ class Messenger with WidgetsBindingObserver {
 
   void _setPresence(String peer, Presence p) {
     presence.value = {...presence.value, peer: p};
+  }
+
+  // ───── رسائل معيّنة تغيّرت (تعديل، حذف، علامات) ─────
+  // الشاشة بتحدّث أحدث صفحة بس؛ هيك بتعرف شو لازم تحدّث من الصفحات الأقدم.
+
+  int _touchSeq = 0;
+  final Map<String, int> _touched = {};
+
+  /// رقم آخر تغيير.
+  int get touchSeq => _touchSeq;
+
+  /// الرسائل يلي تغيّرت بعد [seq].
+  Set<String> touchedSince(int seq) => {
+        for (final e in _touched.entries)
+          if (e.value > seq) e.key,
+      };
+
+  void touch(Iterable<String> ids) {
+    for (final id in ids) {
+      _touched.remove(id);
+      _touched[id] = ++_touchSeq;
+    }
+    // منخلّي آخر ٥٠٠ بس
+    while (_touched.length > 500) {
+      _touched.remove(_touched.keys.first);
+    }
   }
 
   /// فتحنا محادثة: رسائلها صارت مقروءة.
@@ -347,6 +503,10 @@ class Messenger with WidgetsBindingObserver {
         pump();
         _sendPushToken();
         _syncPrivacy();
+        // اتصال جديد: السيرفر نسي الاشتراك، منرجع نشترك
+        _presenceSubSent = false;
+        _presenceAwaiting = 0;
+        _sendPresenceSub();
         // الدفعة ٢: ملفات انقطع رفعها
         MediaService.instance.resumeUploads();
       // الدفعة ٣: إشارة مكالمة (مشفّرة) أو رفض من السيرفر
@@ -372,6 +532,14 @@ class Messenger with WidgetsBindingObserver {
         {
         final of = f['of'];
         if (of is String) {
+          if (of == _presenceSub) {
+            // أول إطار = جواب طلبنا؛ أي شي زيادة = السيرفر عم يدفع التغييرات لحاله
+            if (_presenceAwaiting > 0) {
+              _presenceAwaiting--;
+            } else {
+              _presencePushes = true;
+            }
+          }
           final seen = (f['seen'] as num?)?.toInt();
           _setPresence(
             of,
@@ -391,6 +559,10 @@ class Messenger with WidgetsBindingObserver {
           _waiting!.complete((f['error'] ?? 'retry').toString());
         }
       case '_down':
+        _presenceSubSent = false;
+        _presenceAwaiting = 0;
+        _typingActive.clear();
+        _typingSentAt.clear();
         if (_waiting?.isCompleted == false) _waiting!.complete('offline');
         _ackTimer?.cancel();
         _acks.clear(); // الرسائل يلي ما انعملها ack بترجع توصل مع الاتصال الجاي
@@ -428,8 +600,9 @@ class Messenger with WidgetsBindingObserver {
         _schedulePump(_receiptDelay);
       case 'edit':
       case 'delete':
-        _changed();
       case 'receipt':
+        final ids = r?['ids'];
+        if (ids is List) touch(ids.whereType<String>());
         _changed();
       case 'retry':
         pump();

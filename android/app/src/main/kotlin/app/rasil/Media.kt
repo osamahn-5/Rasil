@@ -72,6 +72,22 @@ object Media {
     fun playDir(ctx: Context) = File(ctx.cacheDir, "play").apply { mkdirs() }
     fun storeDir(ctx: Context) = File(ctx.filesDir, "media").apply { mkdirs() }
 
+    /**
+     * وقت بلّش التطبيق (RasilApp.onCreate): منمسح كل الملفات المؤقتة غير المشفّرة.
+     * - play/: نسخ مفكوكة للعرض، وما في شي عم يشتغل لسا (العملية جديدة).
+     * - prep/: صور/فيديو/صوت جاهزين للإرسال. addMedia بيشفّرهم فوراً لـ media/ وبيمسحهم،
+     *   والرفع المعلّق (pendingUploads) بيشتغل من النسخة المشفّرة بس. يعني ملف بـ prep/
+     *   ما إلو لزوم بعد ما العملية ماتت (حتى ملف الكاميرا: cameraFile بيضيع معها).
+     */
+    fun purgeTempOnStart(ctx: Context) {
+        for (n in listOf("prep", "play")) {
+            try {
+                File(ctx.cacheDir, n).listFiles()?.forEach { it.deleteRecursively() }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     /** ملفات مؤقتة قديمة (أكتر من ساعة): منمسحها. */
     fun cleanTemp(ctx: Context) {
         val old = System.currentTimeMillis() - 60 * 60 * 1000

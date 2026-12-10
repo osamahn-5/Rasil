@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../data/demo_data.dart' show kRequests;
 import '../../data/session.dart';
 import '../../services/chat_store.dart';
 import '../../services/messenger.dart';
@@ -142,6 +141,8 @@ class _NewChatTabState extends State<NewChatTab> {
     final t = Theme.of(context).textTheme;
     void push(Widget w) =>
         Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => w));
+    // طلبات المراسلة الحقيقية (يلي لسا ما انقبلت)
+    final requests = _chats.where((c) => c.contact.state == PeerState.request).length;
     Widget action(IconData icon, String title, VoidCallback onTap, {int? badge}) =>
         Padding(
           padding: const EdgeInsets.only(bottom: 10),
@@ -229,13 +230,9 @@ class _NewChatTabState extends State<NewChatTab> {
                 ),
               ),
               const SizedBox(height: 14),
-              action(Icons.groups_outlined, 'مجموعة جديدة',
-                  () => showRasilSnack(context, 'المجموعات قريباً')),
-              action(Icons.person_add_alt_outlined, 'دعوة صديق إلى رَسيل',
-                  () => showRasilSnack(context, 'الدعوات قريباً')),
               action(Icons.mark_chat_unread_outlined, 'طلبات المراسلة',
                   () => push(const RequestsScreen()),
-                  badge: kRequests.length),
+                  badge: requests > 0 ? requests : null),
               if (_chats.isNotEmpty) ...[
                 const GoldSectionTitle('جهات الاتصال على رَسيل'),
                 for (final c in _chats)

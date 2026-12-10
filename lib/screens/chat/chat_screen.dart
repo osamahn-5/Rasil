@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../data/demo_data.dart' show Person;
 import '../../services/calls.dart';
 import '../../services/chat_store.dart';
 import '../../services/media_service.dart';
@@ -12,6 +11,7 @@ import '../../theme/rasil_palette.dart';
 import '../../theme/rasil_widgets.dart';
 import '../../widgets/common.dart';
 import '../more/contact_info_screen.dart';
+import '../more/safety_number_screen.dart';
 import 'media_widgets.dart';
 
 /// المحادثة الحقيقية (١.٦ب): الرسائل من الخزنة المشفّرة، والإرسال عبر Messenger.
@@ -32,7 +32,20 @@ class ChatScreen extends StatefulWidget {
 class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   final _input = TextEditingController();
   final _focus = FocusNode();
+  final _scroll = ScrollController();
+
+  /// الرسائل المحمّلة (الأقدم أول): أحدث صفحة، وفوقها الصفحات الأقدم يلي طلبها المستخدم بالسحب.
   List<ChatMsg> _messages = const [];
+
+  /// في رسائل أقدم بالخزنة لسا ما حمّلناها؟
+  bool _hasOlder = false;
+  bool _loadingOlder = false;
+
+  /// آخر تغيير برسائل معيّنة شفناه (Messenger.touchSeq).
+  int _touchSeen = 0;
+
+  /// وسائط عم تنزل/تنرفع: لما تخلص لازم نحدّثها حتى لو كانت بصفحة قديمة.
+  final Set<String> _mediaBusy = {};
   Contact? _contact;
   bool _sending = false;
 
@@ -44,8 +57,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   DateTime? _typingSentAt;
   bool _typingOn = false;
 
-  // متصل/آخر ظهور: منسأل وقت الفتح، وكل ٣٠ ثانية والمحادثة قدّامنا
-  Timer? _presenceTimer;
+  // متصل/آخر ظهور: منشترك وقت الفتح (السيرفر بيدفع التغييرات)، ومنلغي الاشتراك وقت الطلعة
 
   // الدفعة ٢: تسجيل رسالة صوتية (ضغطة مطوّلة عالمايك)
   bool _recording = false;
@@ -60,15 +72,19 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     Messenger.instance.openPeer = widget.peer;
     Messenger.instance.revision.addListener(_load);
+    _touchSeen = Messenger.instance.touchSeq;
+    MediaService.instance.progress.addListener(_onProgress);
+    _scroll.addListener(_onScroll);
     _load();
     Messenger.instance.markRead(widget.peer);
-    _presenceTimer = Timer.periodic(const Duration(seconds: 30), (_) => _askPresence());
   }
 
   @override
   void dispose() {
     _stopTyping();
-    _presenceTimer?.cancel();
+    Messenger.instance.unsubscribePresence(widget.peer);
+    MediaService.instance.progress.removeListener(_onProgress);
+    _scroll.dispose();
     _recTimer?.cancel();
     if (_recording) MediaService.instance.recordStop(cancel: true);
     MediaService.instance.stopVoice();
@@ -117,26 +133,82 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   int _loadSeq = 0;
 
+  /// قديش رسالة منقرا بكل مرة (أحدث صفحة، وكل صفحة أقدم).
+  static const pageSize = 60;
+
+  void _onProgress() {
+    _mediaBusy.addAll(MediaService.instance.progress.value.keys);
+  }
+
+  void _onScroll() {
+    // القائمة مقلوبة: extentAfter = قديش باقي لفوق (للأقدم)
+    if (_hasOlder && !_loadingOlder && _scroll.hasClients && _scroll.position.extentAfter < 800) _loadOlder();
+  }
+
+  /// منقرا أحدث صفحة بس، ومندمجها مع الصفحات الأقدم يلي محمّلة (ما منعيد قراءتها كلها).
+  /// الرسائل القديمة يلي تغيّرت فعلاً (تعديل، حذف، علامة، ملف خلص) منقراها لحالها.
   Future<void> _load() async {
     final seq = ++_loadSeq;
+    final touchNow = Messenger.instance.touchSeq;
     try {
-      final msgs = await ChatStore.messages(widget.peer);
+      final page = await ChatStore.messages(widget.peer, limit: pageSize);
       final c = await ChatStore.contact(widget.peer);
       // قراءة أحدث بلّشت بعدنا: نتيجتنا قديمة
       if (!mounted || seq != _loadSeq) return;
+      // الرسائل القديمة (برّا أحدث صفحة) يلي لازم تتحدّث
+      final boundary = page.isEmpty ? null : page.first.pos;
+      final touched = Messenger.instance.touchedSince(_touchSeen);
+      final busyNow = MediaService.instance.progress.value.keys.toSet();
+      final dirty = <String>[
+        for (final m in _messages)
+          if (boundary != null && m.pos < boundary && (touched.contains(m.id) || _mediaBusy.contains(m.id))) m.id,
+      ];
+      Map<String, ChatMsg>? fresh;
+      if (dirty.isNotEmpty) {
+        fresh = {for (final m in await ChatStore.messages(widget.peer, ids: dirty)) m.id: m};
+        if (!mounted || seq != _loadSeq) return;
+      }
       // الصور والصوتيات يلي لسا ما نزلت: منزّلها لحالها
-      for (final m in msgs) {
+      for (final m in [...page, ...?fresh?.values]) {
         if (m.media != null && !m.deleted) MediaService.instance.autoDownload(m);
       }
       final firstContact = _contact == null && c != null;
       setState(() {
-        _messages = msgs;
+        final r = mergeNewestPage(_messages, page, pageSize, refreshed: fresh, refreshedIds: dirty);
+        _messages = r.messages;
+        if (r.hasOlder != null) _hasOlder = r.hasOlder!;
+        _touchSeen = touchNow;
+        _mediaBusy.removeWhere((id) => !busyNow.contains(id));
         _contact = c ?? _contact;
         // الرسالة يلي عم نعدّلها انحذفت أو خلص وقتها
-        if (_editing != null && !msgs.any((m) => m.id == _editing!.id && m.editable)) _editing = null;
+        if (_editing != null && !_messages.any((m) => m.id == _editing!.id && m.editable)) _editing = null;
       });
       if (firstContact) _askPresence();
     } catch (_) {}
+  }
+
+  /// الصفحة الأقدم (لما المستخدم يسحب لفوق).
+  Future<void> _loadOlder() async {
+    if (_loadingOlder || !_hasOlder || _messages.isEmpty) return;
+    _loadingOlder = true;
+    final before = _messages.first.pos;
+    try {
+      final page = await ChatStore.messages(widget.peer, limit: pageSize, before: before);
+      if (!mounted) return;
+      // القائمة انبدلت بالنص (مثلاً وصل سيل رسائل): منتجاهل هالصفحة
+      if (_messages.isEmpty || _messages.first.pos != before) return;
+      for (final m in page) {
+        if (m.media != null && !m.deleted) MediaService.instance.autoDownload(m);
+      }
+      setState(() {
+        _messages = prependOlderPage(_messages, page);
+        _hasOlder = page.length >= pageSize;
+      });
+    } catch (_) {
+      // منرجع منحاول مع السحب الجاي
+    } finally {
+      _loadingOlder = false;
+    }
   }
 
   Future<void> _send() async {
@@ -159,6 +231,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         }
       } else {
         await Messenger.instance.sendText(widget.peer, t, replyTo: reply?.id);
+        _toBottom();
       }
     } catch (_) {
       if (mounted) showRasilSnack(context, 'تعذّر حفظ الرسالة. حاول مجدداً.');
@@ -168,6 +241,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   void _soon(String m) => showRasilSnack(context, m);
+
+  /// بعد الإرسال: إذا كان طالع لفوق، منرجع لآخر المحادثة (لتحت).
+  void _toBottom() {
+    if (!mounted || !_scroll.hasClients || _scroll.offset <= 0) return;
+    _scroll.animateTo(0, duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
+  }
 
   String get _title => _contact?.title ?? widget.title ?? 'مستخدم رَسيل';
 
@@ -272,7 +351,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
     try {
       if (choice == 'all') {
-        final ok = await Messenger.instance.deleteForAll(widget.peer, m.id);
+        final ok = await Messenger.instance.deleteForAll(widget.peer, m.id,
+            // لسا ما وصلت: السيرفر بيشيلها من صندوق الطرف التاني كمان
+            unsend: m.status == MsgStatus.sent);
         if (!ok && mounted) showRasilSnack(context, 'انتهت مدة الحذف لدى الجميع.');
         // ملفّي عالسيرفر (إذا لسا ما حدا نزّله): منمسحه كمان
         final md = m.media;
@@ -294,6 +375,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
     if (_contact?.state == PeerState.blocked) {
       _soon('ألغِ الحظر أولاً');
+      return;
+    }
+    if (_contact?.safety == SafetyState.changed) {
+      _soon('تغيّر رمز الأمان. راجعه وأكّده أولاً');
       return;
     }
     CallService.instance.start(widget.peer, _title, video: video);
@@ -474,8 +559,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final hasText = _input.text.trim().isNotEmpty;
     final phone = _contact?.phone;
     final state = _contact?.state ?? PeerState.ok;
-    // الأحدث تحت: منقلب القائمة (reverse) فبتبلّش من تحت لحالها
-    final items = _buildItems();
     return RasilPage(
       body: Column(
         children: [
@@ -498,13 +581,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                     borderRadius: BorderRadius.circular(16),
                     onTap: () => Navigator.of(context).push(
                       MaterialPageRoute<void>(
-                        builder: (_) => ContactInfoScreen(
-                          person: Person(
-                            name: _title,
-                            status: 'مشفّرة من طرف لطرف',
-                            phone: phone ?? '',
-                          ),
-                        ),
+                        builder: (_) => ContactInfoScreen(peer: widget.peer, title: _title),
                       ),
                     ),
                     child: Row(
@@ -569,13 +646,24 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               ],
             ),
           ),
+          // رمز الأمان تغيّر بعد التحقق: الإرسال موقوف لحتى يأكّد
+          if (_contact?.safety == SafetyState.changed)
+            _SafetyChangedBar(
+              title: _title,
+              onReview: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                builder: (_) => SafetyNumberScreen(peer: widget.peer, title: _title),
+              )),
+            ),
           // الرسائل
           Expanded(
+            // الأحدث تحت: منقلب القائمة (reverse) فبتبلّش من تحت لحالها.
+            // كل سطر بينبنى بس لما يبيّن (فاصل اليوم بينحسب وقتها من الرسالة يلي قبلها).
             child: ListView.builder(
+              controller: _scroll,
               reverse: true,
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-              itemCount: items.length,
-              itemBuilder: (context, i) => items[items.length - 1 - i],
+              itemCount: _messages.length + 1,
+              itemBuilder: _item,
             ),
           ),
           // تحت: طلب مراسلة، محظور، أو شريط الكتابة
@@ -617,12 +705,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       ),
                       child: Row(
                         children: [
-                          IconButton(
-                            tooltip: 'رموز تعبيرية',
-                            onPressed: () => _soon('الرموز التعبيرية قريباً'),
-                            icon: const Icon(Icons.sentiment_satisfied_alt_outlined,
-                                color: RasilPalette.navy),
-                          ),
+                          // الرموز التعبيرية من لوحة مفاتيح الموبايل نفسها
+                          const SizedBox(width: 18),
                           Expanded(
                             child: _recording
                                 ? _RecordingLabel(
@@ -703,24 +787,85 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     );
   }
 
-  /// الرسائل مع فواصل الأيام، والملاحظة عن التشفير بالأول.
-  List<Widget> _buildItems() {
-    final out = <Widget>[
-      const _Chip(text: 'الرسائل في هذه المحادثة مشفّرة من طرف لطرف. لا أحد غيركما يستطيع قراءتها.', lock: true),
-    ];
-    DateTime? day;
-    for (final m in _messages) {
-      final d = DateUtils.dateOnly(m.time);
-      if (day == null || d != day) {
-        day = d;
-        out.add(_Chip(text: dayLabel(d)));
+  /// سطر رقم [i] من تحت: رسالة (مع فاصل اليوم فوقها إذا بلّش يوم جديد)،
+  /// وآخر سطر (فوق الكل): الملاحظة عن التشفير، أو «جارٍ التحميل» إذا في رسائل أقدم.
+  Widget _item(BuildContext context, int i) {
+    final n = _messages.length;
+    if (i >= n) {
+      if (_hasOlder) {
+        // وصلنا لفوق: منجيب الصفحة الأقدم (بعد هالإطار)
+        if (!_loadingOlder) WidgetsBinding.instance.addPostFrameCallback((_) => _loadOlder());
+        return const Padding(
+          padding: EdgeInsets.symmetric(vertical: 12),
+          child: Center(
+            child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4)),
+          ),
+        );
       }
-      out.add(m.system
-          ? _Chip(text: m.text, lock: true)
-          : _Bubble(m: m, peerTitle: _title, onLongPress: () => _actions(m)));
+      return const _Chip(text: 'الرسائل في هذه المحادثة مشفّرة من طرف لطرف. لا أحد غيركما يستطيع قراءتها.', lock: true);
     }
-    return out;
+    final idx = n - 1 - i;
+    final m = _messages[idx];
+    final d = DateUtils.dateOnly(m.time);
+    final newDay = idx == 0 || DateUtils.dateOnly(_messages[idx - 1].time) != d;
+    final Widget body = m.system
+        ? _Chip(text: m.text, lock: true)
+        : _Bubble(m: m, peerTitle: _title, onLongPress: () => _actions(m));
+    if (!newDay) return body;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [_Chip(text: dayLabel(d)), body],
+    );
   }
+}
+
+/// نتيجة دمج أحدث صفحة مع يلي محمّل.
+typedef MergeResult = ({List<ChatMsg> messages, bool? hasOlder});
+
+/// بيدمج أحدث صفحة [page] (الأقدم أول) مع الرسائل المحمّلة [current]:
+/// - الصفحة ناقصة (< pageSize) = هيدي كل المحادثة: منبدّل كل شي.
+/// - في فجوة (وصل أكتر من صفحة رسائل جديدة): منبدّل بأحدث صفحة بس (والأقدم بتنقرا بالسحب).
+/// - وإلا: الصفحات الأقدم بتضل متل ما هي (مع تحديث [refreshed] أو حذف يلي اختفى من [refreshedIds]).
+/// hasOlder = null يعني «متل ما كان».
+@visibleForTesting
+MergeResult mergeNewestPage(
+  List<ChatMsg> current,
+  List<ChatMsg> page,
+  int pageSize, {
+  Map<String, ChatMsg>? refreshed,
+  List<String> refreshedIds = const [],
+}) {
+  if (page.length < pageSize) return (messages: page, hasOlder: false);
+  if (current.isEmpty) return (messages: page, hasOlder: true);
+  final boundary = page.first.pos;
+  if (current.last.pos < boundary) return (messages: page, hasOlder: true);
+  final inPage = {for (final m in page) m.id};
+  final gone = refreshedIds.toSet();
+  final older = <ChatMsg>[];
+  for (final m in current) {
+    if (m.pos >= boundary || inPage.contains(m.id)) continue;
+    if (gone.contains(m.id)) {
+      final f = refreshed?[m.id];
+      if (f != null) older.add(f); // انحذفت من عندي = ما رجعت
+    } else {
+      older.add(m);
+    }
+  }
+  return (messages: [...older, ...page], hasOlder: null);
+}
+
+/// بيزيد صفحة أقدم فوق الرسائل المحمّلة (بلا تكرار).
+@visibleForTesting
+List<ChatMsg> prependOlderPage(List<ChatMsg> current, List<ChatMsg> older) {
+  if (current.isEmpty) return older;
+  final have = {for (final m in current) m.id};
+  final first = current.first.pos;
+  return [
+    for (final m in older)
+      if (!have.contains(m.id) && m.pos < first) m,
+    ...current,
+  ];
 }
 
 String _letter(String name) {
@@ -966,6 +1111,42 @@ class _ComposeBanner extends StatelessWidget {
 }
 
 /// تحت محادثة طلب مراسلة: قبول / تجاهل / حظر (متل تصميم الطلبات).
+/// تنبيه: رمز الأمان تغيّر لشخص تحقّقت منه. الرسائل بتنحفظ بس ما بتنبعت لحتى يأكّد.
+class _SafetyChangedBar extends StatelessWidget {
+  const _SafetyChangedBar({required this.title, required this.onReview});
+
+  final String title;
+  final VoidCallback onReview;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    return Container(
+      key: const Key('safety-changed-bar'),
+      margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+      padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.9),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: RasilPalette.dangerBorder),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.gpp_maybe_outlined, color: RasilPalette.danger),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'تغيّر رمز الأمان مع $title. الرسائل لن تُرسل حتى تراجعه.',
+              style: t.bodySmall,
+            ),
+          ),
+          TextButton(onPressed: onReview, child: const Text('مراجعة')),
+        ],
+      ),
+    );
+  }
+}
+
 class _RequestBar extends StatelessWidget {
   const _RequestBar({required this.onAccept, required this.onIgnore, required this.onBlock});
 

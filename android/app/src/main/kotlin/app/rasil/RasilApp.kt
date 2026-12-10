@@ -6,6 +6,8 @@ import android.app.Application
 class RasilApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        // عملية جديدة: النسخ المؤقتة غير المشفّرة (عرض/تحضير) ما إلها لزوم
+        Media.purgeTempOnStart(this)
         Push.init(this)
     }
 }

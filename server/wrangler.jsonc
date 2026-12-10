@@ -44,8 +44,20 @@
     // الدفعة ٢: رفع/تنزيل/مسح ملفات: ٦٠ بالدقيقة لكل حساب
     { "name": "MEDIA_LIMIT", "namespace_id": "1307", "simple": { "limit": 60, "period": 60 } },
     // الدفعة ٣: إشارات المكالمات وبيانات TURN: ٦٠ بالدقيقة لكل حساب
-    { "name": "CALL_LIMIT", "namespace_id": "1308", "simple": { "limit": 60, "period": 60 } }
+    { "name": "CALL_LIMIT", "namespace_id": "1308", "simple": { "limit": 60, "period": 60 } },
+    // 0.10.0: محاولات دخول غلط (كلمة سر الجهاز): ٢٠ بالدقيقة لكل عنوان، وبعدها منرفض بدون قراءة القاعدة
+    { "name": "AUTH_FAIL_LIMIT", "namespace_id": "1309", "simple": { "limit": 20, "period": 60 } },
+    // 0.10.0: جلب مفاتيح نفس الشخص: ٣ بالدقيقة لكل (طالب، مطلوب) (ما حدا بيخلّص مفاتيح حدا)
+    { "name": "KEYPAIR_LIMIT", "namespace_id": "1310", "simple": { "limit": 3, "period": 60 } }
   ],
+
+  // نسخة التطبيق: الأقدم المقبولة والأحدث (رقم البناء، متل +8 بـ pubspec.yaml).
+  // الموبايل بيعرضها بعد الاتصال: «يتوفر إصدار أحدث» أو «يجب التحديث».
+  "vars": {
+    "APP_MIN_BUILD": "0",
+    "APP_LATEST_BUILD": "8",
+    "APP_URL": "https://github.com/osamahn-5/Rasil/releases"
+  },
 
   // الدفعة ٢: الملفات المشفّرة (بتنمسح بعد التنزيل، أو لحالها بعد ٣٠ يوم)
   "r2_buckets": [

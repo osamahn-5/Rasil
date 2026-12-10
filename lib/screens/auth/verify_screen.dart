@@ -132,7 +132,6 @@ class _VerifyScreenState extends State<VerifyScreen> {
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
     final code = _code.text;
-    final sy = AppSession.countryCode == '+963';
     final mm = '${_seconds ~/ 60}:${(_seconds % 60).toString().padLeft(2, '0')}';
     return AuthLayout(
       children: [
@@ -240,33 +239,6 @@ class _VerifyScreenState extends State<VerifyScreen> {
                     style: t.titleSmall?.copyWith(color: RasilPalette.blueDeep)),
               ),
           ],
-        ),
-        const SizedBox(height: 10),
-        Opacity(
-          opacity: sy ? 1 : 0.5,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(16),
-            onTap: () => showRasilSnack(
-              context,
-              sy
-                  ? 'التحقق بالرسالة النصية سيتوفر قريباً. استخدم تيليغرام حالياً.'
-                  : 'الرسالة النصية متاحة لأرقام سوريا فقط',
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 6),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const Icon(Icons.sms_outlined, size: 20, color: RasilPalette.navy),
-                  const SizedBox(width: 6),
-                  Flexible(
-                    child: Text('إرسال الرمز برسالة نصية (أرقام سوريا فقط)',
-                        style: t.titleSmall?.copyWith(fontSize: 14)),
-                  ),
-                ],
-              ),
-            ),
-          ),
         ),
         const SizedBox(height: 12),
         Center(

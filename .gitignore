@@ -27,3 +27,6 @@ key.properties
 *.env
 .dev.vars
 service-account*.json
+
+# Node
+node_modules/

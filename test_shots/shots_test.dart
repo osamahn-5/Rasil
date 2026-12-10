@@ -17,7 +17,6 @@ import 'package:rasil/screens/home/home_shell.dart';
 import 'package:rasil/screens/more/contact_info_screen.dart';
 import 'package:rasil/screens/more/requests_screen.dart';
 import 'package:rasil/screens/more/settings_screen.dart';
-import 'package:rasil/screens/more/walkie_screen.dart';
 import 'package:rasil/theme/rasil_theme.dart';
 
 Future<void> _loadFonts() async {
@@ -95,7 +94,7 @@ void main() {
             phone: '+963900000000',
           ),
         ),
-      )));
+      ));
   testWidgets('04 profile', (t) => _shot(t, '04_profile', const ProfileScreen()));
   testWidgets('05 chats', (t) => _shot(t, '05_chats', const HomeShell()));
   testWidgets('06 newchat', (t) => _shot(t, '06_newchat', const HomeShell(), act: (t) async {
@@ -107,8 +106,11 @@ void main() {
         await t.pump(const Duration(milliseconds: 300));
       }));
   testWidgets('08 chat', (t) => _shot(t, '08_chat', const ChatScreen(peer: '00000000-0000-4000-8000-000000000001', title: 'عمر')));
-  testWidgets('09 contact', (t) => _shot(t, '09_contact', const ContactInfoScreen()));
+  testWidgets('09 contact', (t) => _shot(
+        t,
+        '09_contact',
+        const ContactInfoScreen(peer: '00000000-0000-4000-8000-000000000001', title: 'عمر'),
+      ));
   testWidgets('10 settings', (t) => _shot(t, '10_settings', const SettingsScreen()));
   testWidgets('11 requests', (t) => _shot(t, '11_requests', const RequestsScreen()));
-  testWidgets('12 walkie', (t) => _shot(t, '12_walkie', const WalkieScreen()));
 }

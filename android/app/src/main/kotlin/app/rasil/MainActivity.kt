@@ -116,6 +116,56 @@ class MainActivity : FlutterActivity() {
     private var pushChannel: MethodChannel? = null
     private var pendingCallAction: String? = null
 
+    // رجع النت (أو تغيّرت الشبكة): منقول لفلاتر يتصل فوراً بدل ما يستنّى دوره
+    private var deviceChannel: MethodChannel? = null
+    private var netCallback: android.net.ConnectivityManager.NetworkCallback? = null
+
+    private fun netUp() {
+        runOnUiThread {
+            try {
+                deviceChannel?.invokeMethod("netUp", null)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun watchNetwork() {
+        if (netCallback != null) return
+        val cm = getSystemService(CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager ?: return
+        val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+            // الشبكات يلي النت فيها مفحوص (validated) هلأ
+            private val validated = java.util.Collections.synchronizedSet(mutableSetOf<android.net.Network>())
+
+            override fun onAvailable(network: android.net.Network) = netUp()
+
+            override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) {
+                val ok = caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                // بس لما يصير «في نت فعلاً» (مش كل تغيير بقوة الإشارة)
+                if (ok && validated.add(network)) netUp()
+                if (!ok) validated.remove(network)
+            }
+
+            override fun onLost(network: android.net.Network) {
+                validated.remove(network)
+            }
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= 24) {
+                cm.registerDefaultNetworkCallback(cb)
+            } else {
+                cm.registerNetworkCallback(
+                    android.net.NetworkRequest.Builder()
+                        .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                        .build(),
+                    cb,
+                )
+            }
+            netCallback = cb
+        } catch (_: Exception) {
+            // بعض الأجهزة بترفض (حد أقصى للـ callbacks): منكمّل بدونها (الإعادة العادية بتشتغل)
+        }
+    }
+
     /** شاشة المكالمة فوق قفل الشاشة، وبتضوّي الشاشة (كل نسخ أندرويد). */
     private fun overLock(on: Boolean) {
         if (Build.VERSION.SDK_INT >= 27) {
@@ -225,8 +275,16 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
+        // «منع لقطات الشاشة» إذا المستخدم مشغّلها (من أول لحظة، قبل ما يبيّن شي)
+        applySecure(getSharedPreferences("ui", MODE_PRIVATE).getBoolean("secure", false))
         // جاي من «رد» على مكالمة والموبايل مقفول: منطلع فوق القفل من أول لحظة
         if (intent?.getStringExtra("call") != null) overLock(true)
+    }
+
+    /** FLAG_SECURE: بيخفي المحتوى من لقطات الشاشة وتسجيلها ومن قائمة التطبيقات الأخيرة. */
+    private fun applySecure(on: Boolean) {
+        val flag = android.view.WindowManager.LayoutParams.FLAG_SECURE
+        if (on) window.addFlags(flag) else window.clearFlags(flag)
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -270,6 +328,17 @@ class MainActivity : FlutterActivity() {
                                 true
                             }
                             "prepareKeys" -> Vault.prepareKeys(ctx)
+                            "keysCheckDue" -> Vault.keysCheckDue(
+                                ctx,
+                                (call.argument<Number>("every_ms") ?: 86_400_000L).toLong(),
+                            )
+                            "keysChecked" -> {
+                                Vault.keysChecked(ctx)
+                                true
+                            }
+                            "newPreKeys" -> Vault.newPreKeys(ctx, call.argument<Int>("count") ?: 0)
+                            "signedPreKeyAge" -> Vault.signedPreKeyAge(ctx)
+                            "newSignedPreKey" -> Vault.newSignedPreKey(ctx)
                             "credentials" -> Vault.credentials(ctx)
                             "finish" -> {
                                 Vault.finish(
@@ -285,6 +354,13 @@ class MainActivity : FlutterActivity() {
                             }
                             "reset" -> {
                                 Vault.reset(ctx)
+                                // ملفات الوسائط (مشفّرة، بس ما عاد إلها لزوم) والمؤقتة، والإشعارات
+                                try {
+                                    File(ctx.filesDir, "media").deleteRecursively()
+                                    for (n in listOf("prep", "play", "dl")) File(ctx.cacheDir, n).deleteRecursively()
+                                } catch (_: Exception) {
+                                }
+                                Push.clearAll(ctx)
                                 true
                             }
                             else -> {
@@ -374,11 +450,27 @@ class MainActivity : FlutterActivity() {
                                 Chat.markRead(ctx, peer)
                             }
                             "contact" -> Chat.contact(ctx, call.argument<String>("peer") ?: "")
+                            "setMuted" -> Chat.setMuted(
+                                ctx,
+                                call.argument<String>("peer") ?: "",
+                                call.argument<Boolean>("muted") ?: false,
+                            )
+                            "safetyNumber" -> Chat.safetyNumber(ctx, call.argument<String>("peer") ?: "")
+                            "setSafety" -> Chat.setSafety(
+                                ctx,
+                                call.argument<String>("peer") ?: "",
+                                call.argument<Boolean>("verified") ?: false,
+                            )
+                            "mediaCount" -> Chat.mediaCount(ctx, call.argument<String>("peer") ?: "")
+                            "callHistory" -> Chat.callHistory(ctx, call.argument<Int>("limit") ?: 200)
                             "chats" -> Chat.chats(ctx)
                             "messages" -> Chat.messages(
                                 ctx,
                                 call.argument<String>("peer") ?: "",
                                 call.argument<Int>("limit") ?: 300,
+                                // صفحات: before = pos أقدم رسالة محمّلة؛ ids = تحديث رسائل معيّنة
+                                (call.argument<Any>("before") as? Number)?.toDouble(),
+                                call.argument<List<Any?>>("ids")?.filterIsInstance<String>(),
                             )
                             "pendingCount" -> Chat.pendingCount(ctx)
                             else -> {
@@ -503,7 +595,8 @@ class MainActivity : FlutterActivity() {
                     )
                     "setPref" -> {
                         val k = call.argument<String>("key") ?: ""
-                        if (k in setOf("quality", "auto")) {
+                        // saver = توفير البيانات، و*_prev = اختيار المستخدم قبل ما يشغّله
+                        if (k in setOf("quality", "auto", "saver", "quality_prev", "auto_prev")) {
                             getSharedPreferences("media", MODE_PRIVATE).edit()
                                 .putString(k, call.argument<String>("value") ?: "").apply()
                         }
@@ -663,8 +756,10 @@ class MainActivity : FlutterActivity() {
             }
 
         // أدوات الجهاز: معرّف الجهاز (لحدود التسجيل)، فتح رابط، ومجلد ملفات التطبيق
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.rasil/device")
-            .setMethodCallHandler { call, result ->
+        val device = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.rasil/device")
+        deviceChannel = device
+        watchNetwork()
+        device.setMethodCallHandler { call, result ->
                 when (call.method) {
                     // معرّف خاص برَسيل على هالموبايل (بيختلف من تطبيق لتطبيق).
                     // السيرفر بيخزّنه مشفّر (hash) بس، ولحدود المحاولات بس.
@@ -688,6 +783,62 @@ class MainActivity : FlutterActivity() {
                             }
                         }
                     }
+                    // رقم نسخة التطبيق (versionCode) لمقارنته مع أقل/أحدث نسخة من السيرفر
+                    "appBuild" -> result.success(
+                        try {
+                            val info = packageManager.getPackageInfo(packageName, 0)
+                            androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(info)
+                        } catch (_: Exception) {
+                            null
+                        },
+                    )
+                    "appVersion" -> result.success(
+                        try {
+                            packageManager.getPackageInfo(packageName, 0).versionName
+                        } catch (_: Exception) {
+                            null
+                        },
+                    )
+                    // رابط التحديث من السيرفر: https بس
+                    "openUpdate" -> {
+                        val url = call.argument<String>("url") ?: ""
+                        val uri = Uri.parse(url)
+                        if (uri.scheme != "https" || uri.host.isNullOrEmpty()) {
+                            result.success(false)
+                        } else {
+                            try {
+                                startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                result.success(true)
+                            } catch (e: ActivityNotFoundException) {
+                                result.success(false)
+                            }
+                        }
+                    }
+                    // صفحة إشعارات رَسيل بإعدادات أندرويد
+                    "notifSettings" -> {
+                        try {
+                            val i = if (Build.VERSION.SDK_INT >= 26) {
+                                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                    .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                            } else {
+                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                            }
+                            startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            result.success(true)
+                        } catch (_: Exception) {
+                            result.success(false)
+                        }
+                    }
+                    // «منع لقطات الشاشة»: بيتطبّق فوراً وبينحفظ (بيرجع بكل فتحة)
+                    "setSecure" -> {
+                        val on = call.argument<Boolean>("on") ?: false
+                        getSharedPreferences("ui", MODE_PRIVATE).edit().putBoolean("secure", on).apply()
+                        applySecure(on)
+                        result.success(true)
+                    }
+                    "getSecure" -> result.success(
+                        getSharedPreferences("ui", MODE_PRIVATE).getBoolean("secure", false)
+                    )
                     else -> result.notImplemented()
                 }
             }
@@ -710,6 +861,14 @@ class MainActivity : FlutterActivity() {
         Push.onCallSignal = null
         CallKeepService.stop(applicationContext)
         pushChannel = null
+        netCallback?.let { cb ->
+            try {
+                (getSystemService(CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager)?.unregisterNetworkCallback(cb)
+            } catch (_: Exception) {
+            }
+        }
+        netCallback = null
+        deviceChannel = null
         worker.shutdown()
         super.onDestroy()
     }

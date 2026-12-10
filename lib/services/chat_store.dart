@@ -32,6 +32,7 @@ class ChatMsg {
     this.deleted = false,
     this.reply,
     this.media,
+    this.pos = 0,
   });
 
   factory ChatMsg.from(Map<Object?, Object?> m) {
@@ -47,6 +48,7 @@ class ChatMsg {
       edited: m['edited'] == true,
       deleted: m['deleted'] == true,
       media: m['mkind'] == null ? null : MediaInfo.from(m),
+      pos: (m['pos'] as num?)?.toDouble() ?? 0,
       reply: replyTo == null
           ? null
           : ReplyRef(
@@ -78,6 +80,9 @@ class ChatMsg {
 
   /// صورة / فيديو / رسالة صوتية (الدفعة ٢). النص (text) وقتها هو التعليق.
   final MediaInfo? media;
+
+  /// مفتاح الترتيب بالخزنة (لطلب الصفحة الأقدم). 0 = مش معروف.
+  final double pos;
 
   /// بعدها ضمن الـ ٢٤ ساعة للتعديل والحذف عند الجميع؟
   bool get editable =>
@@ -200,6 +205,27 @@ class ReplyRef {
 enum PeerState { request, ok, blocked }
 
 /// شخص منحكي معه (حسابه على رَسيل).
+/// حالة رمز الأمان مع شخص.
+enum SafetyState { none, verified, changed }
+
+SafetyState safetyFrom(Object? v) => switch ((v as num?)?.toInt() ?? 0) {
+      1 => SafetyState.verified,
+      2 => SafetyState.changed,
+      _ => SafetyState.none,
+    };
+
+/// رمز الأمان: ٦٠ رقم (١٢ مجموعة × ٥)، محسوب محلياً من مفتاحي ومفتاحه.
+class SafetyInfo {
+  const SafetyInfo(this.digits, this.safety);
+
+  final String digits;
+  final SafetyState safety;
+
+  List<String> get groups => [
+        for (var i = 0; i + 5 <= digits.length; i += 5) digits.substring(i, i + 5),
+      ];
+}
+
 class Contact {
   const Contact({
     required this.peer,
@@ -208,6 +234,8 @@ class Contact {
     this.unread = 0,
     this.verified = false,
     this.state = PeerState.ok,
+    this.muted = false,
+    this.safety = SafetyState.none,
   });
 
   factory Contact.from(Map<Object?, Object?> m) => Contact(
@@ -221,6 +249,8 @@ class Contact {
           2 => PeerState.blocked,
           _ => PeerState.ok,
         },
+        muted: m['muted'] == true,
+        safety: safetyFrom(m['safety']),
       );
 
   final String peer;
@@ -229,6 +259,12 @@ class Contact {
   final int unread;
   final bool verified;
   final PeerState state;
+
+  /// إشعاراته مكتومة (الرسائل بتوصل، بس بلا إشعار).
+  final bool muted;
+
+  /// رمز الأمان: ما تحقّقت / تحقّقت / تغيّر بعد التحقق (الإرسال موقوف).
+  final SafetyState safety;
 
   /// الاسم يلي كتبه هو، وإلا رقمه.
   String get title {
@@ -317,8 +353,21 @@ class ChatStore {
     return [for (final m in list) ChatSummary.from(m! as Map<Object?, Object?>)];
   }
 
-  static Future<List<ChatMsg>> messages(String peer, {int limit = 300}) async {
-    final list = await _call<List<Object?>>('messages', {'peer': peer, 'limit': limit}) ?? const [];
+  /// رسائل المحادثة (الأقدم أول): آخر [limit] رسالة، أو الصفحة يلي قبل [before] (pos)،
+  /// أو بس الرسائل [ids] (لتحديث رسائل بصفحة قديمة).
+  static Future<List<ChatMsg>> messages(
+    String peer, {
+    int limit = 300,
+    double? before,
+    List<String>? ids,
+  }) async {
+    final list = await _call<List<Object?>>('messages', {
+          'peer': peer,
+          'limit': ids != null ? ids.length.clamp(1, 1000) : limit,
+          if (before != null) 'before': before,
+          if (ids != null) 'ids': ids,
+        }) ??
+        const [];
     return [for (final m in list) ChatMsg.from(m! as Map<Object?, Object?>)];
   }
 
@@ -385,6 +434,72 @@ class ChatStore {
       _call('receive', {'from': from, 'id': id, 'body': body, 'open': openPeer});
 
   static Future<int> markRead(String peer) async => await _call<int>('markRead', {'peer': peer}) ?? 0;
+
+  // ───── كتم، عدد الوسائط، سجل المكالمات ─────
+
+  static Future<bool> setMuted(String peer, bool muted) async =>
+      await _call<bool>('setMuted', {'peer': peer, 'muted': muted}) ?? false;
+
+  /// رمز الأمان مع شخص (null إذا لسا ما في مفتاح إلو).
+  static Future<SafetyInfo?> safetyNumber(String peer) async {
+    final m = await _call<Map<Object?, Object?>>('safetyNumber', {'peer': peer});
+    if (m == null) return null;
+    final digits = m['digits'] as String? ?? '';
+    if (digits.length != 60) return null;
+    return SafetyInfo(digits, safetyFrom(m['safety']));
+  }
+
+  /// «تحقّقت» (أو «أكّدت الرمز الجديد») / إلغاء التحقق.
+  static Future<bool> setSafety(String peer, bool verified) async =>
+      await _call<bool>('setSafety', {'peer': peer, 'verified': verified}) ?? false;
+
+  static Future<int> mediaCount(String peer) async =>
+      await _call<int>('mediaCount', {'peer': peer}) ?? 0;
+
+  static Future<List<CallEntry>> callHistory({int limit = 200}) async {
+    final list = await _call<List<Object?>>('callHistory', {'limit': limit}) ?? const [];
+    return [for (final m in list) CallEntry.from(m! as Map<Object?, Object?>)];
+  }
+}
+
+/// سطر بسجل المكالمات (من سطور المكالمات بالمحادثات).
+class CallEntry {
+  const CallEntry({
+    required this.peer,
+    required this.name,
+    required this.time,
+    required this.text,
+    this.state = PeerState.ok,
+  });
+
+  factory CallEntry.from(Map<Object?, Object?> m) => CallEntry(
+        peer: m['peer'] as String,
+        name: (m['name'] ?? 'مستخدم رَسيل') as String,
+        time: DateTime.fromMillisecondsSinceEpoch((m['ts'] as num?)?.toInt() ?? 0),
+        text: (m['text'] ?? '') as String,
+        state: switch ((m['state'] as num?)?.toInt() ?? 1) {
+          0 => PeerState.request,
+          2 => PeerState.blocked,
+          _ => PeerState.ok,
+        },
+      );
+
+  final String peer;
+  final String name;
+  final DateTime time;
+
+  /// النص متل ما انكتب بالمحادثة («📞 مكالمة فائتة» / «🎥 مكالمة فيديو · 2:31»).
+  final String text;
+  final PeerState state;
+
+  /// فيديو؟
+  bool get video => text.startsWith('🎥');
+
+  /// فائتة / لم يُرد عليها / مرفوضة.
+  bool get missed => text.contains('فائتة') || text.contains('لم يُرد') || text.contains('مرفوضة');
+
+  /// النص بدون الرمز بأوله.
+  String get label => text.replaceFirst(RegExp(r'^(📞|🎥)\s*'), '');
 }
 
 /// بيجيب مفاتيح شخص العامة من السيرفر برقم هاتفه (مرة وحدة لكل شخص)،

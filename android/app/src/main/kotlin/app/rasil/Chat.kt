@@ -60,6 +60,11 @@ object Chat {
     const val STATE_OK = 1 // جهة اتصال
     const val STATE_BLOCKED = 2 // محظور
 
+    // رمز الأمان (المرحلة ٣)
+    const val SAFETY_NONE = 0 // ما تحقّقت
+    const val SAFETY_VERIFIED = 1 // تحقّقت (قارنت الأرقام)
+    const val SAFETY_CHANGED = 2 // تغيّر بعد ما تحقّقت: الإرسال موقوف لحتى أأكّد
+
     // التعديل والحذف عند الجميع: خلال ٢٤ ساعة (و١٠ دقايق سماح لفرق الساعات)
     private const val EDIT_WINDOW_MS = 24L * 60 * 60 * 1000
     private const val EDIT_GRACE_MS = 10L * 60 * 1000
@@ -104,6 +109,12 @@ object Chat {
         // الدفعة ٢: الوسائط (JSON فيه المفتاح، وما بيطلع لفلاتر) وحالة الملف
         addColumn(d, "messages", "media", "TEXT")
         addColumn(d, "messages", "mstate", "INTEGER NOT NULL DEFAULT 0")
+        // كتم إشعارات محادثة (الرسائل بتوصل عادي، بس بلا إشعار؛ المكالمات بترن)
+        addColumn(d, "contacts", "muted", "INTEGER NOT NULL DEFAULT 0")
+        // رمز الأمان: SAFETY_NONE / SAFETY_VERIFIED / SAFETY_CHANGED
+        addColumn(d, "contacts", "safety", "INTEGER NOT NULL DEFAULT 0")
+        // سجل المكالمات: فهرس صغير على سطور النظام بس (منها سطور المكالمات)
+        d.execSQL("CREATE INDEX IF NOT EXISTS messages_sys_ts ON messages(ts) WHERE dir = $SYSTEM")
         repairOrder(d)
     }
 
@@ -263,11 +274,60 @@ object Chat {
         )
     }
 
-    private fun addSystem(d: SQLiteDatabase, peer: String, text: String) {
+    private fun safetyOf(d: SQLiteDatabase, peer: String): Int =
+        d.rawQuery("SELECT safety FROM contacts WHERE peer = ?", arrayOf(peer)).use { c ->
+            if (c.moveToFirst()) c.getInt(0) else SAFETY_NONE
+        }
+
+    /**
+     * مفتاح هوية الشخص تغيّر (رجع سجّل، أو حدا بالنص). إذا كنت متحقّق منه،
+     * منوقف الإرسال والمكالمات معه لحتى أشوف الرمز الجديد وأأكّد.
+     */
+    private fun identityChanged(d: SQLiteDatabase, peer: String) {
+        if (safetyOf(d, peer) == SAFETY_VERIFIED) {
+            d.execSQL("UPDATE contacts SET safety = $SAFETY_CHANGED WHERE peer = ?", arrayOf<Any>(peer))
+            addSystem(
+                d, peer,
+                "تغيّر رمز الأمان لجهة اتصال تحقّقت منها. أُوقف الإرسال حتى تراجع الرمز الجديد وتؤكّده.",
+            )
+        } else {
+            addSystem(d, peer, "تغيّر رمز الأمان لهذه المحادثة، ربما أعاد التسجيل.")
+        }
+    }
+
+    /**
+     * رمز الأمان مع شخص: {digits (٦٠ رقم), safety}. null إذا لسا ما في مفتاح إلو
+     * (ما صار في تواصل). الحساب محلي بالكامل، ما في ولا طلب للسيرفر.
+     */
+    @Synchronized
+    fun safetyNumber(ctx: Context, peer: String): Map<String, Any?>? {
+        val d = db(ctx)
+        if (!uuidRe.matches(peer)) return null
+        val store = VaultStore(d)
+        val theirs = store.getIdentity(addr(peer)) ?: return null
+        val digits = Safety.number(me(d), store.identityKeyPair.publicKey, peer, theirs)
+        return mapOf("digits" to digits, "safety" to safetyOf(d, peer))
+    }
+
+    /**
+     * verified=true: «تحقّقت» (أو «أكّدت الرمز الجديد»). false: إلغاء التحقق
+     * (وإذا كان الإرسال موقوف، بيرجع يمشي بدون علامة تحقق).
+     */
+    @Synchronized
+    fun setSafety(ctx: Context, peer: String, verified: Boolean): Boolean {
+        val d = db(ctx)
+        if (stateOf(d, peer) == null) return false
+        if (VaultStore(d).getIdentity(addr(peer)) == null) return false
+        val v = if (verified) SAFETY_VERIFIED else SAFETY_NONE
+        d.execSQL("UPDATE contacts SET safety = ? WHERE peer = ?", arrayOf<Any>(v, peer))
+        return true
+    }
+
+    private fun addSystem(d: SQLiteDatabase, peer: String, text: String, prefix: String = "sys-") {
         val pos = nextPos(d, peer)
         val now = System.currentTimeMillis()
         d.insert("messages", null, ContentValues().apply {
-            put("id", "sys-" + UUID.randomUUID())
+            put("id", prefix + UUID.randomUUID())
             put("peer", peer)
             put("dir", SYSTEM)
             put("body", text)
@@ -375,9 +435,7 @@ object Chat {
                 d.execSQL("UPDATE contacts SET state = $STATE_OK WHERE peer = ?", arrayOf<Any>(peer))
                 peersDirty(d)
             }
-            if (old != null && old != identity) {
-                addSystem(d, peer, "تغيّر مفتاح الأمان لهذه المحادثة، ربما أعاد التسجيل.")
-            }
+            if (old != null && old != identity) identityChanged(d, peer)
             // إذا في رسائل منه ما قدرنا نفكها: منطلب إعادتها عالجلسة الجديدة
             val failed = d.rawQuery("SELECT id FROM failed_in WHERE peer = ?", arrayOf(peer)).use { c ->
                 val out = mutableListOf<String>()
@@ -620,7 +678,12 @@ object Chat {
     @Synchronized
     fun nextOutgoing(ctx: Context): Map<String, Any?>? {
         val d = db(ctx)
-        val row = d.rawQuery("SELECT id, peer, content, kind FROM outbox ORDER BY seq LIMIT 1", arrayOf<String>())
+        // رسائل شخص تغيّر رمز أمانه بعد ما تحقّقنا منه بتستنّى (ما بتنبعت لحتى نأكّد)
+        val row = d.rawQuery(
+            "SELECT o.id, o.peer, o.content, o.kind FROM outbox o LEFT JOIN contacts c ON c.peer = o.peer " +
+                "WHERE IFNULL(c.safety, 0) != $SAFETY_CHANGED ORDER BY o.seq LIMIT 1",
+            arrayOf<String>(),
+        )
             .use { c -> if (c.moveToFirst()) listOf(c.getString(0), c.getString(1), c.getString(2), c.getString(3)) else null }
             ?: return null
         val (id, peer, content, kind) = row
@@ -715,7 +778,7 @@ object Chat {
             }
             val newIdentity = store.getIdentity(addr(from))
             if (oldIdentity != null && newIdentity != null && oldIdentity != newIdentity) {
-                addSystem(d, from, "تغيّر مفتاح الأمان لهذه المحادثة، ربما أعاد التسجيل.")
+                identityChanged(d, from)
             }
             val result = handle(d, from, id, unpadJson(plain), openPeer)
             d.setTransactionSuccessful()
@@ -791,7 +854,7 @@ object Chat {
                     "UPDATE messages SET body = ?, edited = 1 WHERE id = ? AND peer = ? AND dir = $IN AND deleted = 0 AND ts >= ?",
                     arrayOf<Any>(text, target, from, since),
                 )
-                return mapOf("kind" to "edit", "peer" to from)
+                return mapOf("kind" to "edit", "peer" to from, "ids" to listOf(target))
             }
             "x" -> {
                 // حذف عند الجميع: النص بينمسح فعلياً من عندي، وبيضل «تم حذف هذه الرسالة»
@@ -809,7 +872,7 @@ object Chat {
                 )
                 if (gone != null) dropMediaFile(gone)
                 recountUnread(d, from)
-                return mapOf("kind" to "delete", "peer" to from)
+                return mapOf("kind" to "delete", "peer" to from, "ids" to listOf(target))
             }
             "r" -> {
                 val status = when (m.optString("s")) {
@@ -818,13 +881,17 @@ object Chat {
                     else -> return mapOf("kind" to "ignored", "peer" to from)
                 }
                 val ids = m.optJSONArray("ids") ?: JSONArray()
+                val touched = mutableListOf<String>()
                 for (i in 0 until minOf(ids.length(), 400)) {
+                    val rid = ids.getString(i)
                     d.execSQL(
                         "UPDATE messages SET status = MAX(status, $status) WHERE id = ? AND peer = ? AND dir = $MINE",
-                        arrayOf<Any>(ids.getString(i), from),
+                        arrayOf<Any>(rid, from),
                     )
+                    touched.add(rid)
                 }
-                return mapOf("kind" to "receipt", "peer" to from)
+                // «ids»: لحتى شاشة المحادثة تحدّث بس هالرسائل إذا كانت بصفحة قديمة
+                return mapOf("kind" to "receipt", "peer" to from, "ids" to touched)
             }
             "rt" -> {
                 // الطرف التاني ما قدر يفك رسائل منا: منرجّعها عالدور بنفس أرقامها
@@ -881,7 +948,7 @@ object Chat {
     }
 
     private fun contactIn(d: SQLiteDatabase, peer: String): Map<String, Any?>? =
-        d.rawQuery("SELECT peer, phone, name, unread, verified, state FROM contacts WHERE peer = ?", arrayOf(peer)).use { c ->
+        d.rawQuery("SELECT peer, phone, name, unread, verified, state, muted, safety FROM contacts WHERE peer = ?", arrayOf(peer)).use { c ->
             if (!c.moveToFirst()) null
             else mapOf(
                 "peer" to c.getString(0),
@@ -890,8 +957,58 @@ object Chat {
                 "unread" to c.getInt(3),
                 "verified" to (c.getInt(4) == 1),
                 "state" to c.getInt(5),
+                "muted" to (c.getInt(6) == 1),
+                "safety" to c.getInt(7),
             )
         }
+
+    /** كتم إشعارات محادثة (أو إلغاؤه). */
+    @Synchronized
+    fun setMuted(ctx: Context, peer: String, muted: Boolean): Boolean {
+        val d = db(ctx)
+        if (stateOf(d, peer) == null) return false
+        d.execSQL("UPDATE contacts SET muted = ? WHERE peer = ?", arrayOf<Any>(if (muted) 1 else 0, peer))
+        return true
+    }
+
+    /** عدد الصور والفيديو والصوتيات بمحادثة (بيستعمل فهرس peer). */
+    @Synchronized
+    fun mediaCount(ctx: Context, peer: String): Int =
+        db(ctx).rawQuery(
+            "SELECT COUNT(*) FROM messages WHERE peer = ? AND media IS NOT NULL AND deleted = 0",
+            arrayOf(peer),
+        ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+
+    /**
+     * سجل المكالمات (الأحدث أول): من سطور المكالمات بالمحادثات.
+     * الجديدة رقمها بيبلّش بـ «call-»، والقديمة منعرفها من أولها (📞 / 🎥).
+     */
+    @Synchronized
+    fun callHistory(ctx: Context, limit: Int): List<Map<String, Any?>> {
+        val d = db(ctx)
+        val n = limit.coerceIn(1, 500)
+        return d.rawQuery(
+            "SELECT m.peer, m.ts, m.body, c.name, c.phone, c.state FROM messages m " +
+                "JOIN contacts c ON c.peer = m.peer " +
+                "WHERE m.dir = $SYSTEM AND (m.id LIKE 'call-%' OR m.body LIKE '📞 %' OR m.body LIKE '🎥 %') " +
+                "ORDER BY m.ts DESC LIMIT $n",
+            arrayOf<String>(),
+        ).use { c ->
+            val out = mutableListOf<Map<String, Any?>>()
+            while (c.moveToNext()) {
+                val name = if (c.isNull(3)) null else c.getString(3)
+                val phone = if (c.isNull(4)) null else c.getString(4)
+                out.add(mapOf(
+                    "peer" to c.getString(0),
+                    "ts" to c.getLong(1),
+                    "text" to c.getString(2),
+                    "name" to (name?.takeIf { it.isNotBlank() } ?: phone ?: "مستخدم رَسيل"),
+                    "state" to c.getInt(5),
+                ))
+            }
+            out
+        }
+    }
 
     @Synchronized
     fun contact(ctx: Context, peer: String): Map<String, Any?>? = contactIn(db(ctx), peer)
@@ -901,7 +1018,7 @@ object Chat {
     fun chats(ctx: Context): List<Map<String, Any?>> {
         val d = db(ctx)
         return d.rawQuery(
-            "SELECT c.peer, c.phone, c.name, c.unread, m.body, m.ts, m.dir, m.status, c.state, m.deleted, m.media FROM contacts c " +
+            "SELECT c.peer, c.phone, c.name, c.unread, m.body, m.ts, m.dir, m.status, c.state, m.deleted, m.media, c.muted FROM contacts c " +
                 "LEFT JOIN messages m ON m.id = (SELECT id FROM messages WHERE peer = c.peer ORDER BY pos DESC LIMIT 1) " +
                 "ORDER BY c.last_ts DESC LIMIT 500",
             arrayOf<String>(),
@@ -920,29 +1037,56 @@ object Chat {
                     "state" to c.getInt(8),
                     "deleted" to (!c.isNull(9) && c.getInt(9) == 1),
                     "mkind" to (if (c.isNull(10)) null else JSONObject(c.getString(10)).optString("k")),
+                    "muted" to (c.getInt(11) == 1),
                 ))
             }
             out
         }
     }
 
-    /** آخر رسائل المحادثة، بالترتيب (الأقدم أول). */
+    /**
+     * آخر رسائل المحادثة، بالترتيب (الأقدم أول).
+     * - before (اختياري): صفحة أقدم، الرسائل يلي ترتيبها (pos) أصغر منو.
+     * - ids (اختياري): بس هالرسائل (لتحديث رسائل قديمة محمّلة بالشاشة). بيتجاهل before.
+     * كل رسالة فيها "pos" (مفتاح الترتيب) لحتى فلاتر تطلب الصفحة يلي قبلها.
+     */
     @Synchronized
-    fun messages(ctx: Context, peer: String, limit: Int): List<Map<String, Any?>> {
+    fun messages(
+        ctx: Context,
+        peer: String,
+        limit: Int,
+        before: Double? = null,
+        ids: List<String>? = null,
+    ): List<Map<String, Any?>> {
         val d = db(ctx)
         val n = limit.coerceIn(1, 1000)
+        val args = mutableListOf(peer)
+        val where = when {
+            ids != null -> {
+                val ok = ids.filter { it.length in 1..64 }.distinct().take(200)
+                if (ok.isEmpty()) return emptyList()
+                args.addAll(ok)
+                "peer = ? AND id IN (${ok.joinToString(",") { "?" }})"
+            }
+            before != null -> {
+                args.add(before.toString())
+                "peer = ? AND pos < CAST(? AS REAL)"
+            }
+            else -> "peer = ?"
+        }
         return d.rawQuery(
             "SELECT m.id, m.peer, m.dir, m.body, m.ts, m.status, m.edited, m.deleted, m.reply_to, " +
-                "q.body, q.dir, q.deleted, m.media, m.mstate, q.media FROM (" +
-                "SELECT * FROM messages WHERE peer = ? ORDER BY pos DESC LIMIT $n" +
+                "q.body, q.dir, q.deleted, m.media, m.mstate, q.media, m.pos FROM (" +
+                "SELECT * FROM messages WHERE $where ORDER BY pos DESC LIMIT $n" +
                 ") m LEFT JOIN messages q ON q.id = m.reply_to ORDER BY m.pos ASC",
-            arrayOf(peer),
+            args.toTypedArray(),
         ).use { c ->
             val out = mutableListOf<Map<String, Any?>>()
             while (c.moveToNext()) {
                 val base = messageMap(c).toMutableMap()
                 base["edited"] = c.getInt(6) == 1
                 base["deleted"] = c.getInt(7) == 1
+                base["pos"] = c.getDouble(15)
                 if (!c.isNull(8)) {
                     base["reply_to"] = c.getString(8)
                     // الرسالة الأصلية ممكن تكون انمسحت من عندي
@@ -1066,7 +1210,12 @@ object Chat {
     private fun dropMediaFile(mediaJson: String) {
         try {
             val mid = JSONObject(mediaJson).optString("mid")
-            if (v4Re.matches(mid)) encFile(mid)?.delete()
+            if (v4Re.matches(mid)) {
+                val f = encFile(mid)
+                f?.delete()
+                // حالة الرفع على أجزاء (Dart بيكتبها جنب الملف) إذا كان لسا ما خلص
+                f?.let { File(it.path + ".up").delete() }
+            }
         } catch (_: Exception) {
         }
     }
@@ -1283,6 +1432,7 @@ object Chat {
         val d = db(ctx)
         if (!uuidRe.matches(peer)) return null
         if (stateOf(d, peer) != STATE_OK) return null
+        if (safetyOf(d, peer) == SAFETY_CHANGED) return null
         val store = VaultStore(d)
         if (!store.containsSession(addr(peer))) return null
         return tx(d) {
@@ -1303,6 +1453,7 @@ object Chat {
         val d = db(ctx)
         if (!uuidRe.matches(from)) return null
         if (stateOf(d, from) != STATE_OK) return null
+        if (safetyOf(d, from) == SAFETY_CHANGED) return null
         val raw = try {
             b64d(body)
         } catch (_: Exception) {
@@ -1314,6 +1465,7 @@ object Chat {
         try {
             val store = VaultStore(d)
             val cipher = SessionCipher(store, addr(me(d)), addr(from))
+            val oldIdentity = store.getIdentity(addr(from))
             val plain = try {
                 when (raw[0].toInt()) {
                     TYPE_PREKEY -> cipher.decrypt(PreKeySignalMessage(ct))
@@ -1323,7 +1475,12 @@ object Chat {
             } catch (_: Exception) {
                 return null
             }
+            val newIdentity = store.getIdentity(addr(from))
+            val changed = oldIdentity != null && newIdentity != null && oldIdentity != newIdentity
+            if (changed) identityChanged(d, from)
             d.setTransactionSuccessful()
+            // مكالمة بمفتاح جديد من شخص تحقّقنا منه: ما منرنّ لحتى نأكّد رمز الأمان
+            if (changed && safetyOf(d, from) == SAFETY_CHANGED) return null
             return String(unpad(plain), Charsets.UTF_8)
         } finally {
             d.endTransaction()
@@ -1335,7 +1492,7 @@ object Chat {
     fun addCallLog(ctx: Context, peer: String, text: String) {
         val d = db(ctx)
         if (stateOf(d, peer) == null) return
-        tx(d) { addSystem(d, peer, text.take(80)) }
+        tx(d) { addSystem(d, peer, text.take(80), prefix = "call-") }
     }
 
     /** اسم الشخص للعرض (إشعار المكالمة). */

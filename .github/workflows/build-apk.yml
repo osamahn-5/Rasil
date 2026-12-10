@@ -114,7 +114,7 @@ jobs:
         run: |
           set -o pipefail
           chmod +x gradlew
-          ./gradlew :app:testReleaseUnitTest --no-daemon 2>&1 | tee -a /tmp/build.log
+          ./gradlew :app:testDebugUnitTest --no-daemon 2>&1 | tee -a /tmp/build.log
 
       # إذا فشل: الأخطاء بتطلع كملاحظات عامة على الـ commit (لحتى Claude يقراها بدون تسجيل دخول)
       - name: لخّص الأخطاء

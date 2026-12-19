@@ -121,7 +121,13 @@ object Push {
 
     // ───────────── بعد التنبيه: سحب الرسائل وفكّها ─────────────
 
-    private class Pulled(val msgs: List<JSONObject>, val more: Boolean, val sent: List<JSONObject>, val ring: JSONObject?)
+    private class Pulled(
+        val msgs: List<JSONObject>,
+        val more: Boolean,
+        val sent: List<JSONObject>,
+        val ring: JSONObject?,
+        val gp: List<String> = emptyList(),
+    )
 
     private fun post(id: String, secret: String, ack: List<String>, send: JSONObject?, call: JSONObject? = null): Pulled? {
         val conn = URL("$SERVER/v1/inbox").openConnection() as HttpURLConnection
@@ -144,10 +150,47 @@ object Push {
                 val arr = j.optJSONArray(k) ?: return emptyList()
                 return (0 until arr.length()).map { arr.getJSONObject(it) }
             }
-            return Pulled(list("msgs"), j.optBoolean("more"), list("sent"), j.optJSONObject("ring"))
+            val gp = j.optJSONArray("gp")?.let { a -> (0 until a.length()).map { a.optString(it) } }
+                ?.filter { Groups.isGroup(it) } ?: emptyList()
+            return Pulled(list("msgs"), j.optBoolean("more"), list("sent"), j.optJSONObject("ring"), gp)
         } finally {
             conn.disconnect()
         }
+    }
+
+    /** الدفعة ٦: سحب رسائل مجموعة من الخلفية. null إذا فشل. */
+    private fun pullGroup(id: String, secret: String, g: String, after: Long): Pair<List<JSONObject>, Boolean>? {
+        val conn = URL("$SERVER/v1/groups/pull").openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 15000
+            conn.readTimeout = 20000
+            conn.doOutput = true
+            val auth = Base64.encodeToString("$id:$secret".toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+            conn.setRequestProperty("authorization", "Basic $auth")
+            conn.setRequestProperty("content-type", "application/json")
+            conn.outputStream.use { it.write(JSONObject().put("g", g).put("after", after).toString().toByteArray(Charsets.UTF_8)) }
+            if (conn.responseCode == 404) return emptyList<JSONObject>() to false // ما عدت عضو
+            if (conn.responseCode != 200) return null
+            val j = JSONObject(conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
+            val arr = j.optJSONArray("msgs") ?: return emptyList<JSONObject>() to false
+            return (0 until arr.length()).map { arr.getJSONObject(it) } to j.optBoolean("more")
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun jsonToMap(o: JSONObject): Map<String, Any?> {
+        val out = mutableMapOf<String, Any?>()
+        for (k in o.keys()) {
+            val v = o.opt(k)
+            out[k] = when (v) {
+                is JSONArray -> (0 until v.length()).map { v.opt(it) }
+                JSONObject.NULL -> null
+                else -> v
+            }
+        }
+        return out
     }
 
     private val permanentErrors = setOf("not_on_rasil", "bad_to", "bad_body", "bad_id")
@@ -181,6 +224,7 @@ object Push {
         val touched = LinkedHashSet<String>()
         var ack = listOf<String>()
         var rounds = 0
+        val groupsToPull = LinkedHashSet<String>()
         while (rounds++ < MAX_ROUNDS) {
             val r = try {
                 post(id, secret, ack, null)
@@ -188,6 +232,7 @@ object Push {
                 null
             } ?: break
             ack = emptyList()
+            groupsToPull.addAll(r.gp)
             if (r.msgs.isEmpty()) break
             val got = mutableListOf<String>()
             for (m in r.msgs) {
@@ -206,6 +251,8 @@ object Push {
                     "text" -> newFrom.add(from)
                     // انحذفت أو انعدّلت: منحدّث إشعاره (بلا صوت)
                     "delete", "edit" -> touched.add(from)
+                    // مفتاح مجموعة وصل وفتح رسائل كانت ناطرة
+                    "gkey" -> if (((res["opened"] as? Number)?.toInt() ?: 0) > 0) (res["peer"] as? String)?.let { newFrom.add(it) }
                 }
                 got.add(mid)
             }
@@ -214,11 +261,57 @@ object Push {
             if (got.isEmpty() || !r.more) break
         }
 
-        // ٢. الإرسال من الخلفية (وحدة ورا التانية، ١٠ بالكتير)
+        // ١ب. الدفعة ٦: المجموعات يلي فيها جديد (بالترتيب، من آخر رقم عندي)
+        for (g in groupsToPull.take(20)) {
+            var after = try {
+                Groups.lastSeq(ctx, g)
+            } catch (_: Exception) {
+                break
+            }
+            var gr = 0
+            while (gr++ < 5) {
+                val (msgs, more) = try {
+                    pullGroup(id, secret, g, after)
+                } catch (_: Exception) {
+                    null
+                } ?: break
+                for (m in msgs) {
+                    val res = try {
+                        Groups.receive(
+                            ctx, g, m.optLong("seq"), m.optString("id"),
+                            m.optString("from").ifEmpty { null }, m.optString("body").ifEmpty { null },
+                            m.optJSONObject("sys")?.let { jsonToMap(it) }, null, true,
+                        )
+                    } catch (_: Exception) {
+                        break
+                    }
+                    when (res["kind"]) {
+                        "text" -> newFrom.add(g)
+                        "delete", "edit" -> touched.add(g)
+                        "joined" -> simple(ctx, g, "رَسيل", "أُضفتَ إلى مجموعة «${Chat.titleOf(ctx, g)}».")
+                        "gcall" -> {
+                            val at = (res["at"] as? Number)?.toLong() ?: 0L
+                            if (res["mine"] != true && System.currentTimeMillis() - at < 120_000L) {
+                                val video = res["video"] == true
+                                simple(ctx, g, Chat.titleOf(ctx, g), if (video) "🎥 مكالمة فيديو جماعية: اضغط للانضمام" else "📞 مكالمة جماعية: اضغط للانضمام")
+                            }
+                        }
+                    }
+                }
+                after = try {
+                    Groups.lastSeq(ctx, g)
+                } catch (_: Exception) {
+                    break
+                }
+                if (!more || msgs.isEmpty()) break
+            }
+        }
+
+        // ٢. الإرسال من الخلفية (وحدة ورا التانية، ١٠ بالكتير). رسائل المجموعات بتستنّى التطبيق
         var sends = 0
         while (sends++ < 10) {
             val row = try {
-                Chat.nextOutgoing(ctx)
+                Chat.nextOutgoing(ctx, skipGroups = true)
             } catch (e: Exception) {
                 null
             } ?: break
@@ -458,6 +551,51 @@ object Push {
         try {
             Chat.addCallLog(ctx, from, "📞 مكالمة مرفوضة")
         } catch (_: Exception) {
+        }
+    }
+
+    /** الدفعة ٦: إشعار بسيط لمحادثة (مكالمة جماعية بلّشت، انضفت لمجموعة). */
+    private fun simple(ctx: Context, peer: String, title: String, text: String) {
+        if (visible) return
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return
+        val c = try {
+            Chat.contact(ctx, peer)
+        } catch (_: Exception) {
+            null
+        }
+        if (c?.get("muted") == true) return
+        val hidden = c?.get("hidden") == true
+        val open = Intent(ctx, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        if (!hidden) open.putExtra("peer", peer)
+        val pi = PendingIntent.getActivity(
+            ctx, peer.hashCode(), open,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val public = builder(ctx)
+            .setSmallIcon(R.drawable.ic_stat_rasil)
+            .setColor(0xFF2F7BFF.toInt())
+            .setContentTitle("رَسيل")
+            .setContentText("إشعار جديد")
+            .build()
+        val n = builder(ctx)
+            .setSmallIcon(R.drawable.ic_stat_rasil)
+            .setColor(0xFF2F7BFF.toInt())
+            .setContentTitle(if (hidden) "رَسيل" else title)
+            .setContentText(if (hidden) "إشعار جديد" else text)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .setCategory(android.app.Notification.CATEGORY_MESSAGE)
+            .setVisibility(android.app.Notification.VISIBILITY_PRIVATE)
+            .setPublicVersion(public)
+            .setWhen(System.currentTimeMillis())
+            .setShowWhen(true)
+            .build()
+        try {
+            ctx.getSystemService(NotificationManager::class.java)?.notify(peer.hashCode(), n)
+        } catch (_: SecurityException) {
         }
     }
 

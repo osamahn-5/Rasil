@@ -10,6 +10,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../data/session.dart';
 import 'connection.dart';
+import 'group_calls.dart';
 import 'server_check.dart' show kServerUrl;
 
 /// مفتاح التنقل العام (لنفتح شاشة المكالمة من أي مكان).
@@ -586,6 +587,8 @@ class CallService {
 
   Future<void> start(String peer, String title, {required bool video}) async {
     if (state.value != null) return;
+    // الدفعة ٦: بمكالمة جماعية هلأ
+    if (GroupCallService.instance.inCall) return;
     if (!RasilConnection.instance.isOnline) {
       state.value = CallState(peer: peer, title: title, video: video, phase: CallPhase.ended, note: 'لا يوجد اتصال بالخادم');
       _openScreen();
@@ -644,9 +647,9 @@ class CallService {
     final s = state.value;
     switch (k) {
       case 'offer':
-        if (s != null && s.phase != CallPhase.ended) {
+        if ((s != null && s.phase != CallPhase.ended) || GroupCallService.instance.inCall) {
           // مشغول بمكالمة تانية
-          if (_cid != cid) await _send(from, {'k': 'busy', 'cid': cid}, end: true);
+          if (_cid != cid || s == null) await _send(from, {'k': 'busy', 'cid': cid}, end: true);
           return;
         }
         _cid = cid;

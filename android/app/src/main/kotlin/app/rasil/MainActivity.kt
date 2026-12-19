@@ -304,7 +304,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun peerFrom(intent: Intent?): String? =
-        intent?.getStringExtra("peer")?.takeIf { Regex("^[0-9a-f-]{36}$").matches(it) }
+        intent?.getStringExtra("peer")?.takeIf { Regex("^[0-9a-f-]{36}$").matches(it) || Groups.isGroup(it) }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -478,9 +478,84 @@ class MainActivity : FlutterActivity() {
                             }
                             "nextOutgoing" -> Chat.nextOutgoing(ctx)
                             "markSent" -> {
-                                Chat.markSent(ctx, call.argument<String>("id") ?: "")
+                                Chat.markSent(
+                                    ctx,
+                                    call.argument<String>("id") ?: "",
+                                    (call.argument<Any>("seq") as? Number)?.toLong() ?: 0L,
+                                )
                                 true
                             }
+                            // ───── الدفعة ٦: المجموعات ─────
+                            "groupCreated" -> Groups.createLocal(
+                                ctx,
+                                call.argument<String>("g") ?: "",
+                                call.argument<String>("name") ?: "",
+                                call.argument<List<Any?>>("members")?.filterIsInstance<String>() ?: emptyList(),
+                            )
+                            "groupReceive" -> {
+                                @Suppress("UNCHECKED_CAST")
+                                val sys = call.argument<Map<String, Any?>>("sys")
+                                Groups.receive(
+                                    ctx,
+                                    call.argument<String>("g") ?: "",
+                                    (call.argument<Any>("seq") as? Number)?.toLong() ?: 0L,
+                                    call.argument<String>("id") ?: "",
+                                    call.argument<String>("from"),
+                                    call.argument<String>("body"),
+                                    sys,
+                                    call.argument<String>("open"),
+                                    call.argument<Boolean>("pulled") ?: false,
+                                )
+                            }
+                            "groupInfo" -> Groups.info(ctx, call.argument<String>("g") ?: "")
+                            "groupSetMembers" -> {
+                                @Suppress("UNCHECKED_CAST")
+                                val list = (call.argument<List<Any?>>("members") ?: emptyList())
+                                    .filterIsInstance<Map<String, Any?>>()
+                                Groups.setMembers(ctx, call.argument<String>("g") ?: "", list)
+                            }
+                            "groupMarkLeft" -> {
+                                Groups.markLeft(ctx, call.argument<String>("g") ?: "")
+                                true
+                            }
+                            "groupDelete" -> Groups.deleteLocal(ctx, call.argument<String>("g") ?: "")
+                            "groupRename" -> Groups.rename(
+                                ctx,
+                                call.argument<String>("g") ?: "",
+                                call.argument<String>("name") ?: "",
+                            )
+                            "groupLast" -> Groups.lastSeq(ctx, call.argument<String>("g") ?: "")
+                            "groupNeedSessions" -> Groups.needSessions(ctx, call.argument<String>("g") ?: "")
+                            "groupStartSessions" -> {
+                                @Suppress("UNCHECKED_CAST")
+                                val list = (call.argument<List<Any?>>("bundles") ?: emptyList())
+                                    .filterIsInstance<Map<String, Any?>>()
+                                Groups.startSessions(ctx, list)
+                            }
+                            "groupDropKeys" -> {
+                                Groups.dropKeyRows(
+                                    ctx,
+                                    call.argument<String>("g") ?: "",
+                                    call.argument<List<Any?>>("ids")?.filterIsInstance<String>() ?: emptyList(),
+                                )
+                                true
+                            }
+                            "groupSeal" -> Groups.seal(
+                                ctx,
+                                call.argument<String>("g") ?: "",
+                                call.argument<String>("peer") ?: "",
+                                call.argument<String>("json") ?: "",
+                            )
+                            "groupOpen" -> Groups.open(
+                                ctx,
+                                call.argument<String>("g") ?: "",
+                                call.argument<String>("from") ?: "",
+                                call.argument<String>("body") ?: "",
+                            )
+                            "groupWithoutSession" -> Groups.withoutSession(
+                                ctx,
+                                call.argument<List<Any?>>("ids")?.filterIsInstance<String>() ?: emptyList(),
+                            )
                             "markFailed" -> {
                                 Chat.markFailed(ctx, call.argument<String>("id") ?: "")
                                 true

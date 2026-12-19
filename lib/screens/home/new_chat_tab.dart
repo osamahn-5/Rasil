@@ -9,6 +9,7 @@ import '../../theme/rasil_widgets.dart';
 import '../../widgets/common.dart';
 import '../auth/register_screen.dart' show kCountries;
 import '../chat/chat_screen.dart';
+import '../group/new_group_screen.dart';
 import '../more/requests_screen.dart';
 import 'chats_tab.dart' show RealChatTile;
 import 'home_shell.dart';
@@ -230,6 +231,8 @@ class _NewChatTabState extends State<NewChatTab> {
                 ),
               ),
               const SizedBox(height: 14),
+              // الدفعة ٦: مجموعة جديدة (لحد ٢٥٦ عضو)
+              action(Icons.group_add_rounded, 'مجموعة جديدة', () => push(const NewGroupScreen())),
               action(Icons.mark_chat_unread_outlined, 'طلبات المراسلة',
                   () => push(const RequestsScreen()),
                   badge: requests > 0 ? requests : null),

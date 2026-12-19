@@ -8,6 +8,7 @@ import '../../theme/rasil_widgets.dart';
 import '../../widgets/common.dart';
 import '../../widgets/update_widgets.dart';
 import '../chat/chat_screen.dart';
+import '../group/new_group_screen.dart';
 import '../more/hidden_chats_screen.dart';
 import '../more/requests_screen.dart';
 import '../more/search_screen.dart';
@@ -95,6 +96,7 @@ class _ChatsTabState extends State<ChatsTab> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                item('مجموعة جديدة', Icons.group_add_rounded, const NewGroupScreen()),
                 item('طلبات المراسلة', Icons.mark_chat_unread_outlined,
                     const RequestsScreen()),
                 ListTile(
@@ -237,7 +239,9 @@ class RealChatTile extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(12, 10, 14, 10),
       child: Row(
         children: [
-          Avatar(size: 52, letter: letter.isEmpty ? 'ر' : letter.characters.first),
+          chat.contact.isGroup
+              ? const Avatar(size: 52, icon: Icons.groups_rounded)
+              : Avatar(size: 52, letter: letter.isEmpty ? 'ر' : letter.characters.first),
           const SizedBox(width: 12),
           Expanded(
             child: Column(

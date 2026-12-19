@@ -6,7 +6,9 @@ import 'screens/auth/splash_screen.dart';
 import 'screens/auth/vault_error_screen.dart';
 import 'screens/call/call_screen.dart';
 import 'screens/home/home_shell.dart';
+import 'screens/call/group_call_screen.dart';
 import 'services/calls.dart';
+import 'services/group_calls.dart';
 import 'theme/rasil_theme.dart';
 import 'widgets/update_widgets.dart';
 
@@ -15,6 +17,8 @@ Future<void> main() async {
   await AppSession.load();
   // الدفعة ٣: شاشة المكالمة بتنفتح من أي مكان
   CallService.instance.screenBuilder = () => const CallScreen();
+  // الدفعة ٦: شاشة المكالمة الجماعية
+  GroupCallService.instance.screenBuilder = () => const GroupCallScreen();
   runApp(const RasilApp());
 }
 

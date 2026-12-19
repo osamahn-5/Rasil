@@ -70,7 +70,8 @@ class _CallsTabState extends State<CallsTab> {
 
   /// معاودة الاتصال (صوتي). إذا الشخص مش بجهات اتصالي، منفتح المحادثة بدلها.
   void _callBack(CallEntry c) {
-    if (c.state != PeerState.ok) {
+    // الدفعة ٦: مكالمة جماعية: منفتح المجموعة (منها بتنضم أو بتبلّش)
+    if (c.state != PeerState.ok || c.peer.startsWith('g')) {
       _openChat(c);
       return;
     }

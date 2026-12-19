@@ -4,6 +4,7 @@ import '../../services/app_update.dart';
 import '../../services/chat_store.dart';
 import '../../services/connection.dart';
 import '../../services/key_maintenance.dart';
+import '../../services/groups.dart';
 import '../../services/messenger.dart';
 import '../../services/push.dart';
 import '../chat/chat_screen.dart';
@@ -32,6 +33,8 @@ class _HomeShellState extends State<HomeShell> {
     RasilConnection.instance.start();
     // الرسائل: الإرسال والاستلام عبر الاتصال (١.٦ب)
     Messenger.instance.start();
+    // الدفعة ٦: المجموعات (رسائلها وأحداثها والمكالمات الجماعية)
+    GroupService.instance.start();
     // رقم أقل/أحدث نسخة بيجي مع «ready» (بلا أي طلب زيادة)
     AppUpdate.instance.start();
     // مفاتيح التشفير عالسيرفر: تعبئة وتدوير (مرة باليوم بالكتير، لما نكون متصلين)

@@ -33,6 +33,8 @@ class ChatMsg {
     this.reply,
     this.media,
     this.pos = 0,
+    this.sender,
+    this.senderName,
   });
 
   factory ChatMsg.from(Map<Object?, Object?> m) {
@@ -49,6 +51,8 @@ class ChatMsg {
       deleted: m['deleted'] == true,
       media: m['mkind'] == null ? null : MediaInfo.from(m),
       pos: (m['pos'] as num?)?.toDouble() ?? 0,
+      sender: m['sender'] as String?,
+      senderName: m['sender_name'] as String?,
       reply: replyTo == null
           ? null
           : ReplyRef(
@@ -58,9 +62,14 @@ class ChatMsg {
               mine: m['reply_mine'] == true,
               deleted: m['reply_deleted'] == true,
               kind: m['reply_kind'] as String?,
+              name: m['reply_name'] as String?,
             ),
     );
   }
+
+  /// الدفعة ٦: بالمجموعات، مين بعت الرسالة (رقم حسابه واسمه للعرض).
+  final String? sender;
+  final String? senderName;
 
   final String id;
   final bool mine;
@@ -212,10 +221,14 @@ class ReplyRef {
     required this.mine,
     required this.deleted,
     this.kind,
+    this.name,
   });
 
   /// نوع الأصلية إذا كانت وسائط.
   final String? kind;
+
+  /// بالمجموعات: اسم مرسل الأصلية.
+  final String? name;
 
   final String id;
 
@@ -273,6 +286,7 @@ class Contact {
     this.safety = SafetyState.none,
     this.ttl = 0,
     this.hidden = false,
+    this.kind = 0,
   });
 
   factory Contact.from(Map<Object?, Object?> m) => Contact(
@@ -290,6 +304,7 @@ class Contact {
         safety: safetyFrom(m['safety']),
         ttl: (m['ttl'] as num?)?.toInt() ?? 0,
         hidden: m['hidden'] == true,
+        kind: (m['kind'] as num?)?.toInt() ?? ((m['peer'] as String?)?.startsWith('g') == true ? 1 : 0),
       );
 
   final String peer;
@@ -311,6 +326,11 @@ class Contact {
   /// محادثة مخفية (بتنفتح من «المحادثات المخفية» بقفل الموبايل).
   final bool hidden;
 
+  /// الدفعة ٦: 0 = شخص، 1 = مجموعة.
+  final int kind;
+
+  bool get isGroup => kind == 1;
+
   /// الاسم يلي كتبه هو، وإلا رقمه.
   String get title {
     final n = name?.trim() ?? '';
@@ -329,6 +349,7 @@ class ChatSummary {
     this.lastStatus = MsgStatus.pending,
     this.lastDeleted = false,
     this.lastKind,
+    this.senderName,
   });
 
   factory ChatSummary.from(Map<Object?, Object?> m) {
@@ -341,6 +362,7 @@ class ChatSummary {
       lastMine: dir == 1,
       lastStatus: _status((m['status'] as num?)?.toInt() ?? 0),
       lastDeleted: m['deleted'] == true,
+      senderName: m['sender_name'] as String?,
       lastKind: switch (m['mkind']) {
         'image' => MediaKind.image,
         'video' => MediaKind.video,
@@ -359,14 +381,19 @@ class ChatSummary {
   final bool lastDeleted;
   final MediaKind? lastKind;
 
+  /// بالمجموعات: اسم مرسل آخر رسالة (إذا مش أنا).
+  final String? senderName;
+
   /// نص آخر رسالة للعرض بالقائمة.
   String get preview {
-    if (lastDeleted) return lastMine ? 'حذفتَ هذه الرسالة' : 'تم حذف هذه الرسالة';
+    final who = (senderName != null && !lastMine) ? '$senderName: ' : '';
+    if (lastDeleted) return lastMine ? 'حذفتَ هذه الرسالة' : '${who}تم حذف هذه الرسالة';
     if (lastKind != null) {
       final cap = last ?? '';
-      return cap.isEmpty ? mediaLabel(lastKind) : '${mediaLabel(lastKind)}: $cap';
+      return who + (cap.isEmpty ? mediaLabel(lastKind) : '${mediaLabel(lastKind)}: $cap');
     }
-    return last ?? 'محادثة جديدة';
+    if (last == null) return contact.isGroup ? 'مجموعة جديدة' : 'محادثة جديدة';
+    return who + last!;
   }
 }
 
@@ -468,7 +495,62 @@ class ChatStore {
 
   static Future<Map<Object?, Object?>?> nextOutgoing() => _call('nextOutgoing');
 
-  static Future<void> markSent(String id) => _call<bool>('markSent', {'id': id});
+  static Future<void> markSent(String id, {int seq = 0}) =>
+      _call<bool>('markSent', {'id': id, if (seq > 0) 'seq': seq});
+
+  // ───── الدفعة ٦: المجموعات ─────
+
+  static Future<Contact?> groupCreated(String g, String name, List<String> members) async {
+    final m = await _call<Map<Object?, Object?>>('groupCreated', {'g': g, 'name': name, 'members': members});
+    return m == null ? null : Contact.from(m);
+  }
+
+  /// رسالة أو حدث من المجموعة (بالترتيب). [pulled] = من سحب.
+  static Future<Map<Object?, Object?>?> groupReceive(Map<String, dynamic> f, {String? openPeer, required bool pulled}) =>
+      _call('groupReceive', {
+        'g': f['g'],
+        'seq': f['seq'],
+        'id': f['id'],
+        'from': f['from'],
+        'body': f['body'],
+        'sys': f['sys'],
+        'open': openPeer,
+        'pulled': pulled,
+      });
+
+  static Future<GroupInfo?> groupInfo(String g) async {
+    final m = await _call<Map<Object?, Object?>>('groupInfo', {'g': g});
+    return m == null ? null : GroupInfo.from(m);
+  }
+
+  static Future<bool> groupSetMembers(String g, List<Object?> members) async =>
+      await _call<bool>('groupSetMembers', {'g': g, 'members': members}) ?? false;
+
+  static Future<void> groupMarkLeft(String g) => _call<bool>('groupMarkLeft', {'g': g});
+
+  static Future<bool> groupDelete(String g) async => await _call<bool>('groupDelete', {'g': g}) ?? false;
+
+  static Future<bool> groupRename(String g, String name) async =>
+      await _call<bool>('groupRename', {'g': g, 'name': name}) ?? false;
+
+  static Future<int> groupLast(String g) async => await _call<int>('groupLast', {'g': g}) ?? 0;
+
+  static Future<List<String>> groupNeedSessions(String g) async =>
+      (await _call<List<Object?>>('groupNeedSessions', {'g': g}) ?? const []).whereType<String>().toList();
+
+  static Future<List<String>> groupStartSessions(List<Map<String, dynamic>> bundles) async =>
+      (await _call<List<Object?>>('groupStartSessions', {'bundles': bundles}) ?? const []).whereType<String>().toList();
+
+  static Future<void> groupDropKeys(String g, List<String> ids) => _call<bool>('groupDropKeys', {'g': g, 'ids': ids});
+
+  static Future<String?> groupSeal(String g, String peer, String json) =>
+      _call<String>('groupSeal', {'g': g, 'peer': peer, 'json': json});
+
+  static Future<String?> groupOpen(String g, String from, String body) =>
+      _call<String>('groupOpen', {'g': g, 'from': from, 'body': body});
+
+  static Future<List<String>> groupWithoutSession(List<String> ids) async =>
+      (await _call<List<Object?>>('groupWithoutSession', {'ids': ids}) ?? const []).whereType<String>().toList();
 
   static Future<void> markFailed(String id) => _call<bool>('markFailed', {'id': id});
 
@@ -599,6 +681,99 @@ Future<Map<String, dynamic>> fetchKeyBundle({String? phone, String? id}) async {
     throw const ChatError('network', 'الاتصال بطيء جداً. حاول مجدداً.');
   } catch (_) {
     throw const ChatError('unknown', 'حدث خطأ غير متوقع. حاول مجدداً.');
+  } finally {
+    client.close(force: true);
+  }
+}
+
+/// الدفعة ٦: عضو بمجموعة.
+class GroupMember {
+  const GroupMember({required this.peer, required this.name, this.admin = false, this.me = false, this.contact = false});
+
+  factory GroupMember.from(Map<Object?, Object?> m) => GroupMember(
+        peer: m['peer'] as String,
+        name: (m['name'] ?? 'عضو') as String,
+        admin: (m['role'] as num?)?.toInt() == 1,
+        me: m['me'] == true,
+        contact: m['contact'] == true,
+      );
+
+  final String peer;
+  final String name;
+  final bool admin;
+  final bool me;
+
+  /// من جهات اتصالي.
+  final bool contact;
+}
+
+/// الدفعة ٦: معلومات مجموعة (من الخزنة).
+class GroupInfo {
+  const GroupInfo({
+    required this.gid,
+    required this.name,
+    required this.active,
+    required this.admin,
+    required this.members,
+    this.muted = false,
+    this.needInfo = false,
+  });
+
+  factory GroupInfo.from(Map<Object?, Object?> m) => GroupInfo(
+        gid: m['gid'] as String,
+        name: (m['name'] ?? 'مجموعة') as String,
+        active: m['active'] == true,
+        admin: (m['role'] as num?)?.toInt() == 1,
+        muted: m['muted'] == true,
+        needInfo: m['need_info'] == true,
+        members: [
+          for (final x in (m['members'] as List<Object?>? ?? const []))
+            GroupMember.from(x! as Map<Object?, Object?>),
+        ],
+      );
+
+  final String gid;
+  final String name;
+
+  /// أنا لسا عضو (ما طلعت ولا انطردت).
+  final bool active;
+
+  /// أنا مشرف.
+  final bool admin;
+  final bool muted;
+  final bool needInfo;
+  final List<GroupMember> members;
+}
+
+/// الدفعة ٦: مفاتيح أعضاء مجموعة العامة دفعة وحدة (لحتى يوصلهن مفتاحي).
+/// السيرفر بيعطي بس أعضاء المجموعة، وبس لعضو فيها. الكلفة: طلب واحد لكل ٥٠ عضو.
+Future<List<Map<String, dynamic>>> fetchGroupKeys(String g, List<String> ids) async {
+  final creds = await AppSession.credentials();
+  if (creds == null) throw const ChatError('auth', 'لم يكتمل تسجيل حسابك بعد.');
+  final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+  try {
+    final req = await client.postUrl(Uri.parse('$kServerUrl/v1/groups/keys'));
+    req.headers.contentType = ContentType.json;
+    req.headers.set(
+      'authorization',
+      'Basic ${base64Encode(utf8.encode('${creds.accountId}:${creds.secret}'))}',
+    );
+    req.add(utf8.encode(jsonEncode({'g': g, 'ids': ids})));
+    final res = await req.close().timeout(const Duration(seconds: 20));
+    final text = await res.transform(utf8.decoder).join();
+    final data = jsonDecode(text);
+    if (data is! Map<String, dynamic>) throw const FormatException();
+    if (data['ok'] != true) {
+      throw ChatError((data['error'] ?? 'unknown').toString(), 'تعذّر جلب مفاتيح الأعضاء.');
+    }
+    return [
+      for (final b in (data['bundles'] as List? ?? const []))
+        if (b is Map<String, dynamic>) b,
+    ];
+  } on ChatError {
+    rethrow;
+  } catch (_) {
+    throw const ChatError('network', 'تعذّر الاتصال بالخادم.');
   } finally {
     client.close(force: true);
   }

@@ -5,12 +5,15 @@ import 'package:flutter/services.dart';
 
 import '../../services/calls.dart';
 import '../../services/chat_store.dart';
+import '../../services/group_calls.dart';
+import '../../services/groups.dart';
 import '../../services/media_service.dart';
 import '../../services/messenger.dart';
 import '../../theme/rasil_palette.dart';
 import '../../theme/rasil_widgets.dart';
 import '../../widgets/common.dart';
 import '../../widgets/disappearing.dart';
+import '../group/group_info_screen.dart';
 import '../more/contact_info_screen.dart';
 import '../more/safety_number_screen.dart';
 import 'media_widgets.dart';
@@ -50,6 +53,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   Contact? _contact;
   bool _sending = false;
 
+  /// الدفعة ٦: مجموعة (رقمها بيبلّش بـ g)؟ ومعلوماتها من الخزنة.
+  bool get _isGroup => widget.peer.startsWith('g');
+  GroupInfo? _group;
+  bool _groupRefreshed = false;
+
   /// الرسالة يلي عم نرد عليها / نعدّلها (وحدة بس بنفس الوقت).
   ChatMsg? _reply;
   ChatMsg? _editing;
@@ -81,10 +89,20 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     _scroll.addListener(_onScroll);
     _load();
     Messenger.instance.markRead(widget.peer);
+    if (_isGroup) {
+      // في مكالمة جماعية شغّالة؟ (لشريط «انضمام»)
+      GroupCallService.instance.calls.addListener(_onCalls);
+      GroupCallService.instance.checkActive(widget.peer);
+    }
+  }
+
+  void _onCalls() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
+    if (_isGroup) GroupCallService.instance.calls.removeListener(_onCalls);
     _stopTyping();
     Messenger.instance.unsubscribePresence(widget.peer);
     MediaService.instance.progress.removeListener(_onProgress);
@@ -109,13 +127,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   bool get _accepted => (_contact?.state ?? PeerState.ok) == PeerState.ok;
 
   void _askPresence() {
-    if (!mounted || !_accepted || _contact == null) return;
+    if (!mounted || !_accepted || _contact == null || _isGroup) return;
     Messenger.instance.askPresence(widget.peer);
   }
 
   void _onInput() {
     setState(() {});
-    if (!_accepted || _editing != null) return;
+    if (!_accepted || _editing != null || _isGroup) return;
     if (_input.text.trim().isEmpty) {
       _stopTyping();
       return;
@@ -157,6 +175,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     try {
       final page = await ChatStore.messages(widget.peer, limit: pageSize);
       final c = await ChatStore.contact(widget.peer);
+      final grp = _isGroup ? await ChatStore.groupInfo(widget.peer) : null;
       // قراءة أحدث بلّشت بعدنا: نتيجتنا قديمة
       if (!mounted || seq != _loadSeq) return;
       // الرسائل القديمة (برّا أحدث صفحة) يلي لازم تتحدّث
@@ -184,10 +203,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         _touchSeen = touchNow;
         _mediaBusy.removeWhere((id) => !busyNow.contains(id));
         _contact = c ?? _contact;
+        _group = grp ?? _group;
         // الرسالة يلي عم نعدّلها انحذفت أو خلص وقتها
         if (_editing != null && !_messages.any((m) => m.id == _editing!.id && m.editable)) _editing = null;
       });
       if (firstContact) _askPresence();
+      // انضفت جديد: القائمة الكاملة للأعضاء من السيرفر (مرة وحدة)
+      if (grp != null && grp.active && grp.needInfo && !_groupRefreshed) {
+        _groupRefreshed = true;
+        unawaited(GroupService.instance.refreshInfo(widget.peer));
+      }
     } catch (_) {}
   }
 
@@ -381,6 +406,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   // ───────────── الدفعة ٣: المكالمات ─────────────
 
   void _call(bool video) {
+    if (_isGroup) {
+      _groupCall(video);
+      return;
+    }
     if (!_accepted) {
       _soon('اقبل طلب المراسلة أولاً');
       return;
@@ -394,6 +423,31 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       return;
     }
     CallService.instance.start(widget.peer, _title, video: video);
+  }
+
+  /// الدفعة ٦: مكالمة جماعية (أو انضمام للشغّالة). مباشرة بين الموبايلات، لحد ٨.
+  Future<void> _groupCall(bool video) async {
+    final g = _group;
+    if (g == null || !g.active) {
+      _soon('لم تعد عضواً في هذه المجموعة');
+      return;
+    }
+    if (CallService.instance.state.value != null) {
+      _soon('أنت في مكالمة أخرى');
+      return;
+    }
+    final err = await GroupCallService.instance.join(widget.peer, _title, video: video);
+    if (err != null && mounted) _soon(err);
+  }
+
+  void _openInfo() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => _isGroup
+            ? GroupInfoScreen(group: widget.peer, title: _title)
+            : ContactInfoScreen(peer: widget.peer, title: _title),
+      ),
+    );
   }
 
   // ───────────── الدفعة ٢: الوسائط ─────────────
@@ -477,7 +531,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     _recTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
       if (!mounted) return;
       setState(() {});
-      if (_accepted && DateTime.now().difference(lastHint) > const Duration(seconds: 4)) {
+      if (_accepted && !_isGroup && DateTime.now().difference(lastHint) > const Duration(seconds: 4)) {
         lastHint = DateTime.now();
         Messenger.instance.sendTyping(widget.peer, true, voice: true);
       }
@@ -487,7 +541,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   Future<void> _recordEnd() async {
     if (!_recording) return;
     _recTimer?.cancel();
-    if (_accepted) Messenger.instance.sendTyping(widget.peer, false);
+    if (_accepted && !_isGroup) Messenger.instance.sendTyping(widget.peer, false);
     final cancel = _recCancel;
     setState(() => _recording = false);
     final p = await MediaService.instance.recordStop(cancel: cancel);
@@ -549,6 +603,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   // ───────────── العرض ─────────────
 
   String _subtitle(String? phone) {
+    if (_isGroup) {
+      final g = _group;
+      if (g == null) return 'مجموعة';
+      if (!g.active) return 'لم تعد عضواً في هذه المجموعة';
+      final n = g.members.length;
+      return '$n ${n == 1 ? 'عضو' : 'أعضاء'}';
+    }
     final typingUntil = Messenger.instance.typing.value[widget.peer];
     if (_accepted && typingUntil != null && typingUntil.isAfter(DateTime.now())) {
       return Messenger.instance.typingVoice.contains(widget.peer) ? 'يسجّل رسالة صوتية…' : 'يكتب…';
@@ -596,14 +657,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 Expanded(
                   child: InkWell(
                     borderRadius: BorderRadius.circular(16),
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => ContactInfoScreen(peer: widget.peer, title: _title),
-                      ),
-                    ),
+                    onTap: _openInfo,
                     child: Row(
                       children: [
-                        Avatar(size: 42, letter: _letter(_title)),
+                        _isGroup
+                            ? const Avatar(size: 42, icon: Icons.groups_rounded)
+                            : Avatar(size: 42, letter: _letter(_title)),
                         const SizedBox(width: 10),
                         Expanded(
                           child: AnimatedBuilder(
@@ -658,7 +717,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   onPressed: () => _call(false),
                   icon: const Icon(Icons.call_outlined, color: RasilPalette.navy),
                 ),
-                if (_contact != null)
+                if (_isGroup)
+                  IconButton(
+                    tooltip: 'معلومات المجموعة',
+                    onPressed: _openInfo,
+                    icon: const Icon(Icons.info_outline_rounded, color: RasilPalette.navy),
+                  )
+                else if (_contact != null)
                   PopupMenuButton<String>(
                     tooltip: 'المزيد',
                     icon: const Icon(Icons.more_vert_rounded, color: RasilPalette.navy),
@@ -705,6 +770,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 builder: (_) => SafetyNumberScreen(peer: widget.peer, title: _title),
               )),
             ),
+          // الدفعة ٦: مكالمة جماعية شغّالة بهالمجموعة
+          if (_isGroup) _groupCallBanner(t),
           // الرسائل
           Expanded(
             // الأحدث تحت: منقلب القائمة (reverse) فبتبلّش من تحت لحالها.
@@ -718,7 +785,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             ),
           ),
           // تحت: طلب مراسلة، محظور، أو شريط الكتابة
-          if (state == PeerState.request)
+          if (_isGroup && _group != null && !_group!.active)
+            _LeftGroupBar(onInfo: _openInfo)
+          else if (state == PeerState.request)
             _RequestBar(
               onAccept: _accept,
               onIgnore: _ignore,
@@ -735,7 +804,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 text: (_editing ?? _reply)!.text,
                 title: _editing != null
                     ? 'تعديل الرسالة'
-                    : (_reply!.mine ? 'رد على نفسك' : 'رد على $_title'),
+                    : (_reply!.mine ? 'رد على نفسك' : 'رد على ${_reply!.senderName ?? _title}'),
                 onClose: () {
                   if (_editing != null) _input.clear();
                   setState(() {
@@ -840,6 +909,30 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     );
   }
 
+  /// الدفعة ٦: «مكالمة جماعية جارية» مع زر انضمام (إذا مش فيها أصلاً).
+  Widget _groupCallBanner(TextTheme t) {
+    final call = GroupCallService.instance.calls.value[widget.peer];
+    final mine = GroupCallService.instance.state.value?.g == widget.peer;
+    if (call == null || mine || !(_group?.active ?? false)) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+      child: GlassCard(
+        padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
+        child: Row(
+          children: [
+            Icon(call.video ? Icons.videocam_rounded : Icons.call_rounded, color: const Color(0xFF2EA86B)),
+            const SizedBox(width: 10),
+            Expanded(child: Text('مكالمة جماعية جارية', style: t.titleMedium)),
+            TextButton(
+              onPressed: () => _groupCall(false),
+              child: const Text('انضمام'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   /// الدفعة ٥: زر اللاسلكي الكبير. اضغط مطولاً واحكي، شيل إصبعك ليتبعت، اسحب لجنب لتلغي.
   Widget _walkieBar(TextTheme t) {
     final rec = _recording;
@@ -913,7 +1006,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           ),
         );
       }
-      return const _Chip(text: 'الرسائل في هذه المحادثة مشفّرة من طرف لطرف. لا أحد غيركما يستطيع قراءتها.', lock: true);
+      return _Chip(
+        text: _isGroup
+            ? 'الرسائل في هذه المجموعة مشفّرة من طرف لطرف. لا يستطيع أحد خارجها قراءتها، ولا حتى خادم رَسيل.'
+            : 'الرسائل في هذه المحادثة مشفّرة من طرف لطرف. لا أحد غيركما يستطيع قراءتها.',
+        lock: true,
+      );
     }
     final idx = n - 1 - i;
     final m = _messages[idx];
@@ -921,7 +1019,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final newDay = idx == 0 || DateUtils.dateOnly(_messages[idx - 1].time) != d;
     final Widget body = m.system
         ? _Chip(text: m.text, lock: true)
-        : _Bubble(m: m, peerTitle: _title, onLongPress: () => _actions(m));
+        : _Bubble(m: m, peerTitle: _title, group: _isGroup, onLongPress: () => _actions(m));
     if (!newDay) return body;
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -1038,11 +1136,32 @@ class _Chip extends StatelessWidget {
 }
 
 class _Bubble extends StatelessWidget {
-  const _Bubble({required this.m, required this.peerTitle, required this.onLongPress});
+  const _Bubble({required this.m, required this.peerTitle, required this.onLongPress, this.group = false});
 
   final ChatMsg m;
   final String peerTitle;
   final VoidCallback onLongPress;
+
+  /// الدفعة ٦: بالمجموعة منكتب اسم المرسل فوق رسالته (بلون ثابت إلو).
+  final bool group;
+
+  static const _nameColors = [
+    Color(0xFF2F7BFF),
+    Color(0xFF2EA86B),
+    Color(0xFFB3423A),
+    Color(0xFF8A5A00),
+    Color(0xFF7B4DD6),
+    Color(0xFF0E8C9A),
+    Color(0xFFD9611C),
+  ];
+
+  static Color _colorOf(String id) {
+    var h = 0;
+    for (final c in id.codeUnits) {
+      h = (h * 31 + c) & 0x7fffffff;
+    }
+    return _nameColors[h % _nameColors.length];
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1081,6 +1200,19 @@ class _Bubble extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (group && !m.mine && m.senderName != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 3),
+                  child: Text(
+                    m.senderName!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: t.bodySmall?.copyWith(
+                      color: _colorOf(m.sender ?? m.senderName!),
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
               if (reply != null && !m.deleted)
                 Container(
                   margin: const EdgeInsets.only(bottom: 6),
@@ -1100,7 +1232,7 @@ class _Bubble extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        reply.mine ? 'أنت' : peerTitle,
+                        reply.mine ? 'أنت' : (reply.name ?? peerTitle),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: t.bodySmall?.copyWith(
@@ -1337,6 +1469,37 @@ class _BlockedBar extends StatelessWidget {
 }
 
 /// علامة حالة رسالتي: ساعة (ناطرة)، ✓ انبعتت، ✓✓ وصلت، ✓✓ ذهبي انقرت، ! ما انبعتت.
+/// الدفعة ٦: طلعت من المجموعة أو انطردت: ما في كتابة.
+class _LeftGroupBar extends StatelessWidget {
+  const _LeftGroupBar({required this.onInfo});
+
+  final VoidCallback onInfo;
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+        child: GlassCard(
+          onTap: onInfo,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          child: Row(
+            children: [
+              const Icon(Icons.info_outline_rounded, color: RasilPalette.navy),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text('لم تعد عضواً في هذه المجموعة.',
+                    style: Theme.of(context).textTheme.titleMedium),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class StatusTick extends StatelessWidget {
   const StatusTick(this.status, {super.key, this.light = false});
 

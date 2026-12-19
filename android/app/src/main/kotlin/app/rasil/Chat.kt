@@ -39,9 +39,9 @@ import java.util.UUID
 object Chat {
 
     private const val PAD = 160
-    private const val MAX_TEXT = 4000
-    private const val TYPE_PREKEY = 3
-    private const val TYPE_NORMAL = 2
+    internal const val MAX_TEXT = 4000
+    internal const val TYPE_PREKEY = 3
+    internal const val TYPE_NORMAL = 2
 
     // حالات رسائلي
     const val PENDING = 0
@@ -51,9 +51,9 @@ object Chat {
     const val FAILED = -1
 
     // نوع الرسالة بالجدول
-    private const val IN = 0
-    private const val MINE = 1
-    private const val SYSTEM = 2
+    internal const val IN = 0
+    internal const val MINE = 1
+    internal const val SYSTEM = 2
 
     // حالة الشخص عندي (الدفعة ١)
     const val STATE_REQUEST = 0 // طلب مراسلة: ما بيعرف إني قريت، وما بيشوف آخر ظهوري
@@ -66,8 +66,8 @@ object Chat {
     const val SAFETY_CHANGED = 2 // تغيّر بعد ما تحقّقت: الإرسال موقوف لحتى أأكّد
 
     // التعديل والحذف عند الجميع: خلال ٢٤ ساعة (و١٠ دقايق سماح لفرق الساعات)
-    private const val EDIT_WINDOW_MS = 24L * 60 * 60 * 1000
-    private const val EDIT_GRACE_MS = 10L * 60 * 1000
+    internal const val EDIT_WINDOW_MS = 24L * 60 * 60 * 1000
+    internal const val EDIT_GRACE_MS = 10L * 60 * 1000
 
     // الدفعة ٢: الوسائط
     private val MEDIA_KINDS = setOf("image", "video", "voice", "file")
@@ -125,6 +125,10 @@ object Chat {
         d.execSQL("CREATE INDEX IF NOT EXISTS messages_exp ON messages(expires) WHERE expires > 0")
         // الدفعة ٥: محادثة مخفية (ما بتطلع بالقائمة، وإشعارها بلا اسم ولا نص)
         addColumn(d, "contacts", "hidden", "INTEGER NOT NULL DEFAULT 0")
+        // الدفعة ٦: المجموعات (المحادثة صف بـ contacts نوعه 1، ورسائلها فيها مين بعت)
+        addColumn(d, "contacts", "kind", "INTEGER NOT NULL DEFAULT 0")
+        addColumn(d, "messages", "sender", "TEXT")
+        Groups.createTables(d)
         repairOrder(d)
     }
 
@@ -138,11 +142,11 @@ object Chat {
     }
 
     // قائمة جهات الاتصال والمحظورين عند السيرفر لازم تتحدّث
-    private fun peersDirty(d: SQLiteDatabase) {
+    internal fun peersDirty(d: SQLiteDatabase) {
         d.execSQL("DELETE FROM meta WHERE k = 'peers_synced'")
     }
 
-    private fun stateOf(d: SQLiteDatabase, peer: String): Int? =
+    internal fun stateOf(d: SQLiteDatabase, peer: String): Int? =
         d.rawQuery("SELECT state FROM contacts WHERE peer = ?", arrayOf(peer)).use { c ->
             if (c.moveToFirst()) c.getInt(0) else null
         }
@@ -190,25 +194,26 @@ object Chat {
     fun clear(d: SQLiteDatabase) {
         VaultStore.clear(d)
         for (t in listOf("contacts", "messages", "outbox", "failed_in")) d.execSQL("DELETE FROM $t")
+        Groups.clear(d)
     }
 
     // ───────────── أدوات ─────────────
 
-    private fun db(ctx: Context): SQLiteDatabase {
+    internal fun db(ctx: Context): SQLiteDatabase {
         appDir = ctx.filesDir
         return Vault.database(ctx)
     }
 
-    private fun me(d: SQLiteDatabase): String = metaText(d, "account_id") ?: throw IllegalStateException("not_registered")
+    internal fun me(d: SQLiteDatabase): String = metaText(d, "account_id") ?: throw IllegalStateException("not_registered")
 
-    private fun metaText(d: SQLiteDatabase, k: String): String? =
+    internal fun metaText(d: SQLiteDatabase, k: String): String? =
         d.rawQuery("SELECT v FROM meta WHERE k = ?", arrayOf(k)).use { c ->
             if (c.moveToFirst() && !c.isNull(0)) String(c.getBlob(0), Charsets.UTF_8) else null
         }
 
-    private fun addr(id: String) = SignalProtocolAddress(id, VaultStore.DEVICE_ID)
+    internal fun addr(id: String) = SignalProtocolAddress(id, VaultStore.DEVICE_ID)
 
-    private fun <T> tx(d: SQLiteDatabase, block: () -> T): T {
+    internal fun <T> tx(d: SQLiteDatabase, block: () -> T): T {
         d.beginTransaction()
         try {
             val r = block()
@@ -219,12 +224,12 @@ object Chat {
         }
     }
 
-    private fun b64d(s: String): ByteArray = Base64.decode(s, Base64.DEFAULT)
-    private fun b64(b: ByteArray): String = Base64.encodeToString(b, Base64.NO_WRAP)
+    internal fun b64d(s: String): ByteArray = Base64.decode(s, Base64.DEFAULT)
+    internal fun b64(b: ByteArray): String = Base64.encodeToString(b, Base64.NO_WRAP)
 
-    private val uuidRe = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+    internal val uuidRe = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
-    private fun pad(plain: ByteArray): ByteArray {
+    internal fun pad(plain: ByteArray): ByteArray {
         val size = ((plain.size + 1 + PAD - 1) / PAD) * PAD
         val out = ByteArray(size)
         System.arraycopy(plain, 0, out, 0, plain.size)
@@ -239,7 +244,7 @@ object Chat {
         return padded.copyOf(i)
     }
 
-    private fun nextPos(d: SQLiteDatabase, peer: String): Double =
+    internal fun nextPos(d: SQLiteDatabase, peer: String): Double =
         d.rawQuery("SELECT MAX(pos) FROM messages WHERE peer = ?", arrayOf(peer)).use { c ->
             if (c.moveToFirst() && !c.isNull(0)) c.getDouble(0) + 1.0 else 1.0
         }
@@ -277,14 +282,14 @@ object Chat {
         if (upd.size() > 0) d.update("contacts", upd, "peer = ?", arrayOf(peer))
     }
 
-    private fun touch(d: SQLiteDatabase, peer: String, pos: Double, ts: Long) {
+    internal fun touch(d: SQLiteDatabase, peer: String, pos: Double, ts: Long) {
         d.execSQL(
             "UPDATE contacts SET last_pos = MAX(last_pos, ?), last_ts = MAX(last_ts, ?) WHERE peer = ?",
             arrayOf<Any>(pos, ts, peer),
         )
     }
 
-    private fun safetyOf(d: SQLiteDatabase, peer: String): Int =
+    internal fun safetyOf(d: SQLiteDatabase, peer: String): Int =
         d.rawQuery("SELECT safety FROM contacts WHERE peer = ?", arrayOf(peer)).use { c ->
             if (c.moveToFirst()) c.getInt(0) else SAFETY_NONE
         }
@@ -293,7 +298,9 @@ object Chat {
      * مفتاح هوية الشخص تغيّر (رجع سجّل، أو حدا بالنص). إذا كنت متحقّق منه،
      * منوقف الإرسال والمكالمات معه لحتى أشوف الرمز الجديد وأأكّد.
      */
-    private fun identityChanged(d: SQLiteDatabase, peer: String) {
+    internal fun identityChanged(d: SQLiteDatabase, peer: String) {
+        // مش من جهاتي (عضو بمجموعة بس): ما في محادثة نكتب فيها
+        if (stateOf(d, peer) == null) return
         if (safetyOf(d, peer) == SAFETY_VERIFIED) {
             d.execSQL("UPDATE contacts SET safety = $SAFETY_CHANGED WHERE peer = ?", arrayOf<Any>(peer))
             addSystem(
@@ -333,7 +340,7 @@ object Chat {
         return true
     }
 
-    private fun addSystem(d: SQLiteDatabase, peer: String, text: String, prefix: String = "sys-") {
+    internal fun addSystem(d: SQLiteDatabase, peer: String, text: String, prefix: String = "sys-") {
         val pos = nextPos(d, peer)
         val now = System.currentTimeMillis()
         d.insert("messages", null, ContentValues().apply {
@@ -348,7 +355,7 @@ object Chat {
         touch(d, peer, pos, now)
     }
 
-    private fun queue(d: SQLiteDatabase, id: String, peer: String, kind: String, content: JSONObject) {
+    internal fun queue(d: SQLiteDatabase, id: String, peer: String, kind: String, content: JSONObject) {
         d.insertWithOnConflict("outbox", null, ContentValues().apply {
             put("id", id)
             put("peer", peer)
@@ -439,7 +446,9 @@ object Chat {
             val old = store.getIdentity(addr(peer))
             SessionBuilder(store, addr(peer), addr(myId)).process(bundle)
             val before = stateOf(d, peer)
-            ensureContact(d, peer, phone, null, verified = true)
+            // الدفعة ٦: جلسة مع حدا مش من جهاتي (عضو بمجموعة، أو إصلاح جلسة): ما منعمله محادثة
+            val quiet = phone.isEmpty() && before == null
+            if (!quiet) ensureContact(d, peer, phone, null, verified = true)
             // أنا يلي بلّشت المحادثة برقمه: جهة اتصال (إلا إذا محظور)
             if (phone.isNotEmpty() && (before == null || before == STATE_REQUEST)) {
                 d.execSQL("UPDATE contacts SET state = $STATE_OK WHERE peer = ?", arrayOf<Any>(peer))
@@ -456,7 +465,7 @@ object Chat {
                 queueIds(d, peer, "rt", JSONObject().put("k", "rt"), failed)
                 d.delete("failed_in", "peer = ?", arrayOf(peer))
             }
-            contactIn(d, peer)!!
+            contactIn(d, peer) ?: mapOf("peer" to peer)
         }
     }
 
@@ -515,7 +524,7 @@ object Chat {
         return o
     }
 
-    private fun recountUnread(d: SQLiteDatabase, peer: String) {
+    internal fun recountUnread(d: SQLiteDatabase, peer: String) {
         d.execSQL(
             "UPDATE contacts SET unread = (SELECT COUNT(*) FROM messages WHERE peer = ? AND dir = $IN AND status = 0 AND deleted = 0) WHERE peer = ?",
             arrayOf<Any>(peer, peer),
@@ -688,25 +697,54 @@ object Chat {
      * أول شي بالدور: بيتشفّر وبيرجع جاهز للإرسال.
      * إذا ما في جلسة مع الشخص: {need_session, peer, phone} (فلاتر بتجيب مفاتيحه وبترجع).
      */
+    /**
+     * الدفعة ٦: [skipGroups] = من الخلفية (الإشعار): رسائل المجموعات بتستنّى التطبيق
+     * (بتنبعت عبر الاتصال الدايم). رسائل المفاتيح (gk) بتنبعت أول دايماً: هي ثنائية عادية،
+     * ولازم توصل قبل رسالة المجموعة يلي بعدها.
+     */
     @Synchronized
-    fun nextOutgoing(ctx: Context): Map<String, Any?>? {
+    fun nextOutgoing(ctx: Context, skipGroups: Boolean = false): Map<String, Any?>? {
         val d = db(ctx)
+        repeat(64) {
+            val r = nextOne(d, skipGroups)
+            if (r == null || r["retry"] != true) return r
+        }
+        return null
+    }
+
+    private fun nextOne(d: SQLiteDatabase, skipGroups: Boolean): Map<String, Any?>? {
         // رسائل شخص تغيّر رمز أمانه بعد ما تحقّقنا منه بتستنّى (ما بتنبعت لحتى نأكّد)
         val row = d.rawQuery(
             "SELECT o.id, o.peer, o.content, o.kind FROM outbox o LEFT JOIN contacts c ON c.peer = o.peer " +
-                "WHERE IFNULL(c.safety, 0) != $SAFETY_CHANGED ORDER BY o.seq LIMIT 1",
+                "WHERE IFNULL(c.safety, 0) != $SAFETY_CHANGED" +
+                (if (skipGroups) " AND o.peer NOT LIKE 'g%'" else "") +
+                " ORDER BY (o.kind = 'gk') DESC, o.seq LIMIT 1",
             arrayOf<String>(),
         )
             .use { c -> if (c.moveToFirst()) listOf(c.getString(0), c.getString(1), c.getString(2), c.getString(3)) else null }
             ?: return null
         val (id, peer, content, kind) = row
         return tx(d) {
+            if (Groups.isGroup(peer)) {
+                // رسالة مجموعة: بتنشفّر مرة وحدة بمفتاح المرسل
+                return@tx Groups.outgoing(d, id, peer, content, kind) ?: mapOf("retry" to true)
+            }
             val store = VaultStore(d)
             if (!store.containsSession(addr(peer))) {
                 val phone = d.rawQuery("SELECT phone FROM contacts WHERE peer = ? AND verified = 1", arrayOf(peer)).use { c ->
                     if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null
                 }
-                return@tx mapOf("need_session" to true, "id" to id, "peer" to peer, "phone" to phone)
+                // مفتاح مجموعة لعضو ما في معه جلسة: فلاتر بتجيب مفاتيح كل الناقصين دفعة وحدة
+                val g = if (kind == "gk" || kind == "gkr") {
+                    try {
+                        JSONObject(content).optString("g").takeIf { Groups.isGroup(it) }
+                    } catch (_: Exception) {
+                        null
+                    }
+                } else {
+                    null
+                }
+                return@tx mapOf("need_session" to true, "id" to id, "peer" to peer, "phone" to phone, "group" to g)
             }
             val cipher = SessionCipher(store, addr(me(d)), addr(peer))
             val m = cipher.encrypt(pad(content.toByteArray(Charsets.UTF_8)))
@@ -723,9 +761,14 @@ object Chat {
 
     /** السيرفر قال «انبعتت». */
     @Synchronized
-    fun markSent(ctx: Context, id: String) {
+    fun markSent(ctx: Context, id: String, seq: Long = 0) {
         val d = db(ctx)
         tx(d) {
+            // الدفعة ٦: مفتاح مجموعة وصل للعضو / رسالة مجموعة أخدت رقمها من السيرفر
+            d.rawQuery("SELECT peer, kind, content FROM outbox WHERE id = ?", arrayOf(id)).use { c ->
+                if (c.moveToFirst() && c.getString(1) == "gk") Groups.keySent(d, c.getString(0), c.getString(2))
+            }
+            if (seq > 0) Groups.placeMine(d, id, seq)
             d.delete("outbox", "id = ?", arrayOf(id))
             d.execSQL("UPDATE messages SET status = MAX(status, $SENT) WHERE id = ? AND dir = $MINE", arrayOf<Any>(id))
         }
@@ -736,6 +779,10 @@ object Chat {
     fun markFailed(ctx: Context, id: String) {
         val d = db(ctx)
         tx(d) {
+            // مفتاح مجموعة ما وصل (العضو مش على رَسيل): ما منرجع نحاول (بيطلبه هو إذا لزم)
+            d.rawQuery("SELECT peer, kind, content FROM outbox WHERE id = ?", arrayOf(id)).use { c ->
+                if (c.moveToFirst() && c.getString(1) == "gk") Groups.keySent(d, c.getString(0), c.getString(2))
+            }
             d.delete("outbox", "id = ?", arrayOf(id))
             d.execSQL("UPDATE messages SET status = $FAILED WHERE id = ? AND dir = $MINE AND status = $PENDING", arrayOf<Any>(id))
         }
@@ -801,7 +848,7 @@ object Chat {
         }
     }
 
-    private fun unpadJson(plain: ByteArray): JSONObject? = try {
+    internal fun unpadJson(plain: ByteArray): JSONObject? = try {
         JSONObject(String(unpad(plain), Charsets.UTF_8))
     } catch (_: Exception) {
         null
@@ -812,6 +859,9 @@ object Chat {
         // محظور: الجلسة اتقدّمت (فكّينا)، بس ما منحفظ شي وما منرد بشي
         if (stateOf(d, from) == STATE_BLOCKED) return mapOf("kind" to "blocked", "peer" to from)
         when (m.optString("k")) {
+            // الدفعة ٦: مفتاح مرسل لمجموعة، أو طلب مفتاحي (ما بيعملوا محادثة)
+            "gk" -> return Groups.onSenderKey(d, from, m, openPeer)
+            "gkr" -> return Groups.onKeyRequest(d, from, m)
             "t", "m" -> {
                 val text = m.optString("x").take(MAX_TEXT)
                 val media = if (m.optString("k") == "m") {
@@ -967,8 +1017,8 @@ object Chat {
             d.execSQL("UPDATE contacts SET unread = 0 WHERE peer = ?", arrayOf<Any>(peer))
             if (ids.isNotEmpty()) {
                 d.execSQL("UPDATE messages SET status = 1 WHERE peer = ? AND dir = $IN AND status = 0", arrayOf<Any>(peer))
-                // طلب مراسلة أو محظور: ما بيعرف إني قريت
-                if (stateOf(d, peer) != STATE_OK) return@tx ids.size
+                // طلب مراسلة أو محظور: ما بيعرف إني قريت. المجموعات: ما في علامات قراءة (توفير)
+                if (stateOf(d, peer) != STATE_OK || Groups.isGroup(peer)) return@tx ids.size
                 for (chunk in ids.chunked(400)) {
                     queueIds(d, peer, "rr", JSONObject().put("k", "r").put("s", "r"), chunk)
                 }
@@ -977,8 +1027,8 @@ object Chat {
         }
     }
 
-    private fun contactIn(d: SQLiteDatabase, peer: String): Map<String, Any?>? =
-        d.rawQuery("SELECT peer, phone, name, unread, verified, state, muted, safety, ttl, hidden FROM contacts WHERE peer = ?", arrayOf(peer)).use { c ->
+    internal fun contactIn(d: SQLiteDatabase, peer: String): Map<String, Any?>? =
+        d.rawQuery("SELECT peer, phone, name, unread, verified, state, muted, safety, ttl, hidden, kind FROM contacts WHERE peer = ?", arrayOf(peer)).use { c ->
             if (!c.moveToFirst()) null
             else mapOf(
                 "peer" to c.getString(0),
@@ -991,6 +1041,7 @@ object Chat {
                 "safety" to c.getInt(7),
                 "ttl" to c.getLong(8),
                 "hidden" to (c.getInt(9) == 1),
+                "kind" to c.getInt(10),
             )
         }
 
@@ -1042,8 +1093,9 @@ object Chat {
                 out.add(mapOf(
                     "peer" to c.getString(0),
                     "ts" to c.getLong(1),
-                    "text" to c.getString(2),
+                    "text" to (if (Groups.isGroup(c.getString(0))) Groups.render(d, c.getString(0), c.getString(2)) else c.getString(2)),
                     "name" to (name?.takeIf { it.isNotBlank() } ?: phone ?: "مستخدم رَسيل"),
+                    "group" to Groups.isGroup(c.getString(0)),
                     "state" to c.getInt(5),
                 ))
             }
@@ -1060,7 +1112,7 @@ object Chat {
         val d = db(ctx)
         sweepIn(d)
         return d.rawQuery(
-            "SELECT c.peer, c.phone, c.name, c.unread, m.body, m.ts, m.dir, m.status, c.state, m.deleted, m.media, c.muted, c.ttl FROM contacts c " +
+            "SELECT c.peer, c.phone, c.name, c.unread, m.body, m.ts, m.dir, m.status, c.state, m.deleted, m.media, c.muted, c.ttl, c.kind, m.sender FROM contacts c " +
                 "LEFT JOIN messages m ON m.id = (SELECT id FROM messages WHERE peer = c.peer ORDER BY pos DESC LIMIT 1) " +
                 "WHERE c.hidden = ? ORDER BY c.last_ts DESC LIMIT 500",
             arrayOf(if (hidden) "1" else "0"),
@@ -1082,6 +1134,10 @@ object Chat {
                     "muted" to (c.getInt(11) == 1),
                     "ttl" to c.getLong(12),
                     "hidden" to hidden,
+                    "kind" to c.getInt(13),
+                    // المجموعات: مين بعت آخر رسالة، والسطور فيها أسماء
+                    "sender_name" to (if (c.getInt(13) == Groups.KIND_GROUP && !c.isNull(14)) Groups.nameIn(d, c.getString(0), c.getString(14)) else null),
+                    "last" to (if (c.isNull(4)) null else if (c.getInt(13) == Groups.KIND_GROUP) Groups.render(d, c.getString(0), c.getString(4)) else c.getString(4)),
                 ))
             }
             out
@@ -1104,6 +1160,7 @@ object Chat {
     ): List<Map<String, Any?>> {
         val d = db(ctx)
         sweepIn(d)
+        val group = Groups.isGroup(peer)
         val n = limit.coerceIn(1, 1000)
         val args = mutableListOf(peer)
         val where = when {
@@ -1121,7 +1178,7 @@ object Chat {
         }
         return d.rawQuery(
             "SELECT m.id, m.peer, m.dir, m.body, m.ts, m.status, m.edited, m.deleted, m.reply_to, " +
-                "q.body, q.dir, q.deleted, m.media, m.mstate, q.media, m.pos FROM (" +
+                "q.body, q.dir, q.deleted, m.media, m.mstate, q.media, m.pos, m.sender, q.sender FROM (" +
                 "SELECT * FROM messages WHERE $where ORDER BY pos DESC LIMIT $n" +
                 ") m LEFT JOIN messages q ON q.id = m.reply_to ORDER BY m.pos ASC",
             args.toTypedArray(),
@@ -1129,6 +1186,15 @@ object Chat {
             val out = mutableListOf<Map<String, Any?>>()
             while (c.moveToNext()) {
                 val base = messageMap(c).toMutableMap()
+                if (group) {
+                    // الدفعة ٦: مين بعت (بالمجموعات)، والأسماء جوّا سطور النظام
+                    if (!c.isNull(16)) {
+                        base["sender"] = c.getString(16)
+                        base["sender_name"] = Groups.nameIn(d, peer, c.getString(16))
+                    }
+                    if (c.getInt(2) == SYSTEM) base["body"] = Groups.render(d, peer, c.getString(3))
+                    if (!c.isNull(17)) base["reply_name"] = Groups.nameIn(d, peer, c.getString(17))
+                }
                 base["edited"] = c.getInt(6) == 1
                 base["deleted"] = c.getInt(7) == 1
                 base["pos"] = c.getDouble(15)
@@ -1172,21 +1238,24 @@ object Chat {
     @Synchronized
     fun unreadPreview(ctx: Context, peer: String, limit: Int): Pair<List<String>, Int> {
         val d = db(ctx)
+        val group = Groups.isGroup(peer)
         val lines = d.rawQuery(
-            "SELECT body, media FROM (SELECT body, media, pos FROM messages WHERE peer = ? AND dir = $IN AND status = 0 AND deleted = 0 " +
+            "SELECT body, media, sender FROM (SELECT body, media, sender, pos FROM messages WHERE peer = ? AND dir = $IN AND status = 0 AND deleted = 0 " +
                 "ORDER BY pos DESC LIMIT ${limit.coerceIn(1, 20)}) ORDER BY pos ASC",
             arrayOf(peer),
         ).use { c ->
             val out = mutableListOf<String>()
             while (c.moveToNext()) {
                 val body = c.getString(0)
-                if (c.isNull(1)) {
-                    out.add(body)
+                val line = if (c.isNull(1)) {
+                    body
                 } else {
                     val mj = JSONObject(c.getString(1))
                     val label = if (mj.optBoolean("w")) "📻 لاسلكي" else mediaLabel(mj.optString("k"))
-                    out.add(if (body.isEmpty()) label else "$label: $body")
+                    if (body.isEmpty()) label else "$label: $body"
                 }
+                // المجموعات: «أحمد: النص»
+                out.add(if (group && !c.isNull(2)) "${Groups.nameIn(d, peer, c.getString(2))}: $line" else line)
             }
             out
         }
@@ -1209,7 +1278,7 @@ object Chat {
     }
 
     /** وصف الوسائط من رسالة واصلة: منتأكد من كل حقل قبل ما نخزّنه. */
-    private fun parseMedia(md: JSONObject?): JSONObject? {
+    internal fun parseMedia(md: JSONObject?): JSONObject? {
         if (md == null) return null
         val kind = md.optString("k")
         val mid = md.optString("mid")
@@ -1268,7 +1337,7 @@ object Chat {
 
     private fun encFile(mid: String): File? = appDir?.let { File(File(it, "media"), "$mid.enc") }
 
-    private fun dropMediaFile(mediaJson: String) {
+    internal fun dropMediaFile(mediaJson: String) {
         try {
             val mid = JSONObject(mediaJson).optString("mid")
             if (v4Re.matches(mid)) {
@@ -1521,6 +1590,7 @@ object Chat {
     fun setTtl(ctx: Context, peer: String, ttl: Long): Boolean {
         val d = db(ctx)
         if (ttl !in TTL_CHOICES) return false
+        if (Groups.isGroup(peer)) return false
         val st = stateOf(d, peer) ?: return false
         if (st == STATE_BLOCKED) return false
         if (ttlOf(d, peer) == ttl) return true

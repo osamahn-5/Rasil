@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 import 'chat_store.dart';
 import 'calls.dart';
 import 'connection.dart';
+import 'groups.dart';
 import 'media_service.dart';
 import 'push.dart';
 
@@ -69,6 +70,12 @@ class Messenger with WidgetsBindingObserver {
 
   /// المحادثة يلي فعلاً قدّام عيون المستخدم هلأ.
   String? get _seenPeer => _foreground ? openPeer : null;
+
+  /// الدفعة ٦: نفسها للمجموعات (رسائلها بتنحسب مقروءة فوراً).
+  String? get seenPeer => _seenPeer;
+
+  /// شي تغيّر بالخزنة (من خدمة المجموعات): الشاشات بتعيد القراءة.
+  void notifyChanged() => _changed();
 
   StreamSubscription<Map<String, dynamic>>? _sub;
   Future<void> _chain = Future.value();
@@ -192,7 +199,8 @@ class Messenger with WidgetsBindingObserver {
   /// (فما بتوصل أبداً). الحذف المشفّر بينبعت متل العادة (السيرفر القديم بيتجاهل unsend).
   Future<bool> deleteForAll(String peer, String id, {bool unsend = false}) async {
     final ok = await ChatStore.deleteForAll(peer, id);
-    if (ok && unsend) RasilConnection.instance.send({'t': 'unsend', 'to': peer, 'id': id});
+    // المجموعات: الرسالة بسجل المجموعة (مش بصندوق حدا)، فالحذف المشفّر بيكفي
+    if (ok && unsend && !peer.startsWith('g')) RasilConnection.instance.send({'t': 'unsend', 'to': peer, 'id': id});
     touch([id]);
     _changed();
     if (ok) pump();
@@ -472,6 +480,15 @@ class Messenger with WidgetsBindingObserver {
         final peer = row['peer'] as String;
 
         if (row['need_session'] == true) {
+          // الدفعة ٦: مفتاح مجموعة لعضو ما في معه جلسة: منجيب مفاتيح كل الناقصين دفعة وحدة
+          final g = row['group'];
+          if (g is String) {
+            if (!await GroupService.instance.ensureSessions(g)) {
+              retryLater = true;
+              break;
+            }
+            continue;
+          }
           // ما في جلسة مع هالشخص: منجيب مفاتيحه برقم حسابه
           try {
             final bundle = await fetchKeyBundle(id: peer);
@@ -492,11 +509,11 @@ class Messenger with WidgetsBindingObserver {
           continue;
         }
 
-        final result = await _sendOne(id, peer, row['body'] as String, row['push'] != false);
+        final result = await _sendOne(id, peer, row['body'] as String, row['push'] != false, group: row['group'] == true);
         if (result == 'sent') {
-          await ChatStore.markSent(id);
+          await ChatStore.markSent(id, seq: _sentSeq);
           _changed();
-        } else if (const {'not_on_rasil', 'bad_to', 'bad_body', 'bad_id'}.contains(result)) {
+        } else if (const {'not_on_rasil', 'bad_to', 'bad_body', 'bad_id', 'not_member'}.contains(result)) {
           await ChatStore.markFailed(id);
           _changed();
         } else {
@@ -513,12 +530,18 @@ class Messenger with WidgetsBindingObserver {
     if (retryLater && RasilConnection.instance.isOnline) _schedulePump(_retryDelay);
   }
 
-  Future<String> _sendOne(String id, String peer, String body, bool push) async {
+  /// رقم السيرفر لآخر رسالة مجموعة انبعتت (مكانها الصح بالمحادثة).
+  int _sentSeq = 0;
+
+  Future<String> _sendOne(String id, String peer, String body, bool push, {bool group = false}) async {
     final done = Completer<String>();
     _waitingId = id;
     _waiting = done;
+    _sentSeq = 0;
     // push: false للعلامات (وصلت/انقرت)، حتى ما نصحّي موبايل الطرف التاني عالفاضي
-    final msg = {'t': 'send', 'id': id, 'to': peer, 'body': body, if (!push) 'push': false};
+    final msg = group
+        ? {'t': 'gsend', 'id': id, 'g': peer, 'body': body, if (!push) 'push': false}
+        : {'t': 'send', 'id': id, 'to': peer, 'body': body, if (!push) 'push': false};
     if (!RasilConnection.instance.send(msg)) {
       _waiting = null;
       return 'offline';
@@ -589,7 +612,11 @@ class Messenger with WidgetsBindingObserver {
         }
         }
       case 'sent':
-        if (f['id'] == _waitingId && _waiting?.isCompleted == false) _waiting!.complete('sent');
+        if (f['id'] == _waitingId && _waiting?.isCompleted == false) {
+          final seq = f['seq'];
+          if (seq is num) _sentSeq = seq.toInt();
+          _waiting!.complete('sent');
+        }
       case 'error':
         if (f['id'] == _waitingId && _waiting?.isCompleted == false) {
           _waiting!.complete((f['error'] ?? 'retry').toString());
@@ -649,6 +676,9 @@ class Messenger with WidgetsBindingObserver {
         _changed();
       case 'retry':
         pump();
+      case 'gkey':
+        // الدفعة ٦: مفتاح مرسل بمجموعة وصل (ورسائله الناطرة انفتحت)
+        _changed();
       case 'bad':
         _repair(from);
     }

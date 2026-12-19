@@ -59,6 +59,9 @@ void main() {
     expect(find.byKey(const Key('walkie-button')), findsOneWidget);
     expect(find.text('اضغط مطولاً وتكلّم'), findsOneWidget);
     expect(find.byType(TextField), findsNothing);
+    // التنبيه (SnackBar) بيغطّي أسفل الشاشة: منستنّاه يختفي
+    await tester.pump(const Duration(seconds: 12));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('العودة إلى الكتابة'));
     await tester.pumpAndSettle();
     expect(find.byType(TextField), findsOneWidget);

@@ -8,6 +8,7 @@ import '../../theme/rasil_widgets.dart';
 import '../../widgets/common.dart';
 import '../../widgets/update_widgets.dart';
 import '../chat/chat_screen.dart';
+import '../more/hidden_chats_screen.dart';
 import '../more/requests_screen.dart';
 import '../more/search_screen.dart';
 import '../more/settings_screen.dart';
@@ -96,6 +97,14 @@ class _ChatsTabState extends State<ChatsTab> {
               children: [
                 item('طلبات المراسلة', Icons.mark_chat_unread_outlined,
                     const RequestsScreen()),
+                ListTile(
+                  leading: const Icon(Icons.lock_outline_rounded, color: RasilPalette.navy),
+                  title: Text('المحادثات المخفية', style: Theme.of(ctx).textTheme.titleMedium),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    openHiddenChats(context);
+                  },
+                ),
                 item('الإعدادات', Icons.settings_outlined, const SettingsScreen()),
               ],
             ),
@@ -197,9 +206,12 @@ class _ChatsTabState extends State<ChatsTab> {
         return Padding(
           key: ValueKey(c.contact.peer),
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-          child: RealChatTile(
-            chat: c,
-            onTap: () => _push(ChatScreen(peer: c.contact.peer, title: c.contact.title)),
+          child: GestureDetector(
+            onLongPress: () => askHideChat(context, c.contact),
+            child: RealChatTile(
+              chat: c,
+              onTap: () => _push(ChatScreen(peer: c.contact.peer, title: c.contact.title)),
+            ),
           ),
         );
       },

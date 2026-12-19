@@ -83,6 +83,12 @@ class MainActivity : FlutterActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 90) {
+            val r = authResult
+            authResult = null
+            r?.success(resultCode == RESULT_OK)
+            return
+        }
         if (requestCode != 80 && requestCode != 81) return
         val uri: Uri? = if (requestCode == 81) {
             cameraFile?.takeIf { resultCode == RESULT_OK && it.exists() && it.length() > 0 }?.let { Uri.fromFile(it) }
@@ -121,6 +127,35 @@ class MainActivity : FlutterActivity() {
                     cam?.delete()
                 }
             }
+        }
+    }
+
+    // الدفعة ٥: قفل الموبايل (بصمة/رمز) قبل فتح المحادثات المخفية
+    private var authResult: MethodChannel.Result? = null
+
+    private fun deviceAuth(result: MethodChannel.Result) {
+        val km = getSystemService(KEYGUARD_SERVICE) as? android.app.KeyguardManager
+        if (km == null || !km.isDeviceSecure) {
+            result.success("none") // الموبايل ما عليه قفل
+            return
+        }
+        if (authResult != null) {
+            result.success(false)
+            return
+        }
+        @Suppress("DEPRECATION")
+        val i = km.createConfirmDeviceCredentialIntent("المحادثات المخفية", "أكّد أنك صاحب الجهاز")
+        if (i == null) {
+            result.success("none")
+            return
+        }
+        authResult = result
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(i, 90)
+        } catch (_: Exception) {
+            authResult = null
+            result.success(false)
         }
     }
 
@@ -483,7 +518,12 @@ class MainActivity : FlutterActivity() {
                             )
                             "sweep" -> Chat.sweep(ctx)
                             "nextExpiry" -> Chat.nextExpiry(ctx)
-                            "chats" -> Chat.chats(ctx)
+                            "chats" -> Chat.chats(ctx, call.argument<Boolean>("hidden") ?: false)
+                            "setHidden" -> Chat.setHidden(
+                                ctx,
+                                call.argument<String>("peer") ?: "",
+                                call.argument<Boolean>("hidden") ?: false,
+                            )
                             "messages" -> Chat.messages(
                                 ctx,
                                 call.argument<String>("peer") ?: "",
@@ -831,6 +871,7 @@ class MainActivity : FlutterActivity() {
                         Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: ""
                     )
                     "filesDir" -> result.success(filesDir.absolutePath)
+                    "deviceAuth" -> deviceAuth(result)
                     "openUrl" -> {
                         val url = call.argument<String>("url") ?: ""
                         if (!url.startsWith("https://t.me/")) {

@@ -512,6 +512,32 @@ object Push {
         // محادثة مكتومة: الرسائل انحفظت وانعملها ack عادي، بس بلا إشعار (متل واتساب).
         // المكالمات ما بتمر من هون (incomingCall)، فبترن حتى لو مكتومة.
         if (c?.get("muted") == true) return
+        // محادثة مخفية: إشعار عام بلا اسم ولا نص، وما بيفتح المحادثة (بتنفتح من «المحادثات المخفية» بقفل الموبايل)
+        if (c?.get("hidden") == true) {
+            val openApp = Intent(ctx, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            val piApp = PendingIntent.getActivity(
+                ctx, peer.hashCode(), openApp,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val n = builder(ctx)
+                .setSmallIcon(R.drawable.ic_stat_rasil)
+                .setColor(0xFF2F7BFF.toInt())
+                .setContentTitle("رَسيل")
+                .setContentText(countText(total))
+                .setOnlyAlertOnce(!alert)
+                .setAutoCancel(true)
+                .setContentIntent(piApp)
+                .setCategory(android.app.Notification.CATEGORY_MESSAGE)
+                .setWhen(System.currentTimeMillis())
+                .setShowWhen(true)
+                .build()
+            try {
+                ctx.getSystemService(NotificationManager::class.java)?.notify(peer.hashCode(), n)
+            } catch (_: SecurityException) {
+            }
+            return
+        }
         val title = (c?.get("name") as? String)?.takeIf { it.isNotBlank() }
             ?: (c?.get("phone") as? String)
             ?: "رَسيل"

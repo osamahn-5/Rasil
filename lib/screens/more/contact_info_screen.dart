@@ -8,6 +8,7 @@ import '../../theme/rasil_palette.dart';
 import '../../theme/rasil_widgets.dart';
 import '../../widgets/common.dart';
 import '../../widgets/disappearing.dart';
+import 'hidden_chats_screen.dart';
 import 'safety_number_screen.dart';
 
 /// معلومات الشخص الحقيقية (من الخزنة): الاسم، الرقم، الكتم، الحظر، الإبلاغ.
@@ -266,6 +267,11 @@ class _ContactInfoScreenState extends State<ContactInfoScreen> {
                       chevron: true,
                       onTap: () => chooseDisappearing(context, c),
                     ),
+                  SettingRow(
+                    icon: c.hidden ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                    title: c.hidden ? 'إظهار المحادثة' : 'إخفاء المحادثة',
+                    onTap: () => askHideChat(context, c),
+                  ),
                   SettingRow(
                     icon: Icons.notifications_off_outlined,
                     title: 'كتم الإشعارات',

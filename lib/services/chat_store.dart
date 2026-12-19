@@ -114,6 +114,7 @@ class MediaInfo {
     this.thumb,
     this.name,
     this.mime,
+    this.walkie = false,
   });
 
   factory MediaInfo.from(Map<Object?, Object?> m) {
@@ -132,6 +133,7 @@ class MediaInfo {
         _ => MediaKind.image,
       },
       name: m['mname'] as String?,
+      walkie: m['mwalkie'] == true,
       mime: m['mmime'] as String?,
       mid: (m['mid'] ?? '') as String,
       size: (m['msize'] as num?)?.toInt() ?? 0,
@@ -162,6 +164,9 @@ class MediaInfo {
 
   /// نوع الملف (MIME) لحتى الموبايل يعرف بأي تطبيق يفتحه.
   final String? mime;
+
+  /// الدفعة ٥: رسالة لاسلكي (صوت بيشتغل لحاله عند المستلم).
+  final bool walkie;
 
   /// امتداد الملف بأحرف كبيرة («PDF»)، أو «ملف».
   String get extLabel {
@@ -267,6 +272,7 @@ class Contact {
     this.muted = false,
     this.safety = SafetyState.none,
     this.ttl = 0,
+    this.hidden = false,
   });
 
   factory Contact.from(Map<Object?, Object?> m) => Contact(
@@ -283,6 +289,7 @@ class Contact {
         muted: m['muted'] == true,
         safety: safetyFrom(m['safety']),
         ttl: (m['ttl'] as num?)?.toInt() ?? 0,
+        hidden: m['hidden'] == true,
       );
 
   final String peer;
@@ -300,6 +307,9 @@ class Contact {
 
   /// الرسائل المؤقتة: بعد كم ثانية بتنحذف الرسائل الجديدة. ٠ = متوقفة.
   final int ttl;
+
+  /// محادثة مخفية (بتنفتح من «المحادثات المخفية» بقفل الموبايل).
+  final bool hidden;
 
   /// الاسم يلي كتبه هو، وإلا رقمه.
   String get title {
@@ -384,8 +394,9 @@ class ChatStore {
     }
   }
 
-  static Future<List<ChatSummary>> chats() async {
-    final list = await _call<List<Object?>>('chats') ?? const [];
+  /// [hidden]: المحادثات المخفية بس (وإلا كلها إلا المخفية).
+  static Future<List<ChatSummary>> chats({bool hidden = false}) async {
+    final list = await _call<List<Object?>>('chats', hidden ? {'hidden': true} : null) ?? const [];
     return [for (final m in list) ChatSummary.from(m! as Map<Object?, Object?>)];
   }
 
@@ -491,6 +502,9 @@ class ChatStore {
 
   static Future<int> mediaCount(String peer) async =>
       await _call<int>('mediaCount', {'peer': peer}) ?? 0;
+
+  static Future<bool> setHidden(String peer, bool hidden) async =>
+      await _call<bool>('setHidden', {'peer': peer, 'hidden': hidden}) ?? false;
 
   // ───── الدفعة ٤: الرسائل المؤقتة ─────
 

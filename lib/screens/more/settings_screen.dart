@@ -13,6 +13,7 @@ import '../../widgets/common.dart';
 import '../auth/splash_screen.dart';
 import 'about_screen.dart';
 import 'crypto_check_screen.dart';
+import 'hidden_chats_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -383,6 +384,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   title: 'شاشة المكالمات الواردة',
                   chevron: true,
                   onTap: _callScreenHelp,
+                ),
+                SettingRow(
+                  icon: Icons.lock_outline_rounded,
+                  title: 'المحادثات المخفية',
+                  subtitle: 'تُفتح ببصمتك أو رمز قفل الجهاز',
+                  chevron: true,
+                  onTap: () => openHiddenChats(context),
                 ),
                 SettingRow(
                   icon: Icons.block_rounded,

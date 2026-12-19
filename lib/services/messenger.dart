@@ -137,6 +137,13 @@ class Messenger with WidgetsBindingObserver {
     });
   }
 
+  /// الدفعة ٥: إخفاء محادثة أو إظهارها.
+  Future<bool> setHidden(String peer, bool hidden) async {
+    final ok = await ChatStore.setHidden(peer, hidden);
+    _changed();
+    return ok;
+  }
+
   /// غيّرت مدة الرسائل المؤقتة بمحادثة (بتنبعت للطرف التاني مشفّرة).
   Future<bool> setDisappearing(String peer, int seconds) async {
     final ok = await ChatStore.setTtl(peer, seconds);
@@ -620,7 +627,12 @@ class Messenger with WidgetsBindingObserver {
         if (typing.value.containsKey(from)) _setTyping(from, false);
         // الدفعة ٢: الصور والصوتيات بتنزل لحالها (الفيديو بكبسة)
         final mk = r?['media'];
-        if (mk == 'image' || mk == 'voice') MediaService.instance.autoDownloadId(id);
+        if (r?['walkie'] == true && _foreground) {
+          // الدفعة ٥: لاسلكي من جهة اتصال: بيشتغل لحاله والتطبيق مفتوح
+          unawaited(MediaService.instance.walkieIncoming(id));
+        } else if (mk == 'image' || mk == 'voice') {
+          MediaService.instance.autoDownloadId(id);
+        }
         {
           final old = presence.value[from];
           if (old != null && !old.hidden) _setPresence(from, const Presence(online: true));

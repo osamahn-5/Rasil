@@ -62,6 +62,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   // الدفعة ٢: تسجيل رسالة صوتية (ضغطة مطوّلة عالمايك)
   bool _recording = false;
+
+  /// الدفعة ٥: وضع اللاسلكي (زر كبير: اضغط واحكي، وبيشتغل لحاله عند الطرف التاني).
+  bool _walkie = false;
   bool _recCancel = false;
   DateTime? _recStart;
   Timer? _recTimer;
@@ -500,7 +503,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final reply = _reply;
     setState(() => _reply = null);
     try {
-      await MediaService.instance.send(widget.peer, p, replyTo: reply?.id);
+      await MediaService.instance.send(widget.peer, p, replyTo: reply?.id, walkie: _walkie);
     } catch (_) {
       if (mounted) showRasilSnack(context, 'تعذّر إرسال الرسالة الصوتية.');
     }
@@ -662,11 +665,22 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                     onSelected: (v) {
                       if (v == 'timer') {
                         chooseDisappearing(context, _contact!);
+                      } else if (v == 'walkie') {
+                        setState(() => _walkie = !_walkie);
+                        if (_walkie) {
+                          showRasilSnack(context,
+                              'وضع اللاسلكي: اضغط مطولاً على الزر وتكلّم. يُشغَّل صوتك فوراً لدى الطرف الآخر إذا كان رَسيل مفتوحاً لديه.');
+                        }
                       } else {
                         _block(v == 'block');
                       }
                     },
                     itemBuilder: (_) => [
+                      if (state == PeerState.ok)
+                        PopupMenuItem(
+                          value: 'walkie',
+                          child: Text(_walkie ? 'إيقاف وضع اللاسلكي' : 'وضع اللاسلكي'),
+                        ),
                       if (state != PeerState.blocked)
                         PopupMenuItem(
                           value: 'timer',
@@ -712,6 +726,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             )
           else if (state == PeerState.blocked)
             _BlockedBar(onUnblock: () => _block(false))
+          else if (_walkie)
+            _walkieBar(t)
           else ...[
             if (_reply != null || _editing != null)
               _ComposeBanner(
@@ -820,6 +836,64 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             ),
           ],
         ],
+      ),
+    );
+  }
+
+  /// الدفعة ٥: زر اللاسلكي الكبير. اضغط مطولاً واحكي، شيل إصبعك ليتبعت، اسحب لجنب لتلغي.
+  Widget _walkieBar(TextTheme t) {
+    final rec = _recording;
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              rec
+                  ? (_recCancel ? 'اترك الزر للإلغاء' : 'تكلّم الآن… اترك الزر للإرسال')
+                  : 'اضغط مطولاً وتكلّم',
+              style: t.bodyMedium?.copyWith(
+                color: rec && _recCancel ? const Color(0xFFB3423A) : RasilPalette.navy,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 10),
+            GestureDetector(
+              key: const Key('walkie-button'),
+              onLongPressStart: (_) => _recordStart(),
+              onLongPressMoveUpdate: (d) {
+                final cancel = d.offsetFromOrigin.distance > 110;
+                if (cancel != _recCancel) setState(() => _recCancel = cancel);
+              },
+              onLongPressEnd: (_) => _recordEnd(),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 160),
+                width: rec ? 104 : 88,
+                height: rec ? 104 : 88,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: rec && !_recCancel ? RasilPalette.goldGradient : RasilPalette.blueGradient,
+                  boxShadow: RasilPalette.blueGlow,
+                ),
+                child: Icon(
+                  rec ? Icons.settings_voice_rounded : Icons.mic_none_rounded,
+                  color: Colors.white,
+                  size: rec ? 46 : 40,
+                ),
+              ),
+            ),
+            if (rec) ...[
+              const SizedBox(height: 8),
+              Text(durLabel(DateTime.now().difference(_recStart ?? DateTime.now())), style: t.titleMedium),
+            ],
+            TextButton(
+              onPressed: rec ? null : () => setState(() => _walkie = false),
+              child: const Text('العودة إلى الكتابة'),
+            ),
+          ],
+        ),
       ),
     );
   }

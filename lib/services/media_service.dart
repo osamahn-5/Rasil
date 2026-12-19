@@ -124,10 +124,10 @@ class MediaService {
 
   // ───────────── الإرسال ─────────────
 
-  Future<void> send(String peer, PreparedMedia p, {String caption = '', String? replyTo}) async {
+  Future<void> send(String peer, PreparedMedia p, {String caption = '', String? replyTo, bool walkie = false}) async {
     final r = await _call<Map<Object?, Object?>>('addMedia', {
       'peer': peer,
-      'p': p.raw,
+      'p': walkie ? {...p.raw, 'walkie': true} : p.raw,
       'caption': caption,
       'replyTo': replyTo,
     });
@@ -564,6 +564,29 @@ class MediaService {
     await _pollVoice();
   }
 
+  // ───────────── الدفعة ٥: اللاسلكي ─────────────
+
+  final List<String> _walkieQueue = [];
+
+  /// وصلت رسالة لاسلكي والتطبيق مفتوح: منزّلها ومنشغّلها لحالها، بالدور
+  /// (إذا في وحدة عم تشتغل، بتستنّى لتخلص).
+  Future<void> walkieIncoming(String id) async {
+    for (var i = 0; i < 200 && _busy.contains(id); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    }
+    await download(id);
+    _walkieQueue.add(id);
+    await _walkieNext();
+  }
+
+  Future<void> _walkieNext() async {
+    if (voice.value.id != null || _walkieQueue.isEmpty) return;
+    final id = _walkieQueue.removeAt(0);
+    await toggleVoice(id);
+    // ما اشتغلت (ما نزلت مثلاً): منكمّل بالجاية
+    if (voice.value.id == null) await _walkieNext();
+  }
+
   Future<void> seekVoice(Duration to) async {
     await _call<bool>('seek', {'ms': to.inMilliseconds});
     await _pollVoice();
@@ -581,6 +604,8 @@ class MediaService {
     if (id == null) {
       _voiceTimer?.cancel();
       voice.value = const VoiceState();
+      // خلصت: إذا في رسائل لاسلكي ناطرة، منشغّل الجاية
+      unawaited(_walkieNext());
       return;
     }
     voice.value = VoiceState(

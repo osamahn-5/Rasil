@@ -123,6 +123,8 @@ object Chat {
         addColumn(d, "contacts", "ttl", "INTEGER NOT NULL DEFAULT 0")
         addColumn(d, "messages", "expires", "INTEGER NOT NULL DEFAULT 0")
         d.execSQL("CREATE INDEX IF NOT EXISTS messages_exp ON messages(expires) WHERE expires > 0")
+        // الدفعة ٥: محادثة مخفية (ما بتطلع بالقائمة، وإشعارها بلا اسم ولا نص)
+        addColumn(d, "contacts", "hidden", "INTEGER NOT NULL DEFAULT 0")
         repairOrder(d)
     }
 
@@ -856,7 +858,10 @@ object Chat {
                 // طلب مراسلة: «وصلت» بس، لحد ما يقبله (ما بيعرف إني قريت)
                 val s = if (open && accepted) "r" else "d"
                 queueIds(d, from, "r$s", JSONObject().put("k", "r").put("s", s), listOf(id))
-                return mapOf("kind" to "text", "peer" to from, "id" to id, "media" to media?.optString("k"))
+                // لاسلكي: بيشتغل لحاله بس من جهة اتصال (مش طلب) ومحادثتها مش مكتومة
+                val walkie = media?.optBoolean("w") == true && accepted &&
+                    contactIn(d, from)?.get("muted") != true
+                return mapOf("kind" to "text", "peer" to from, "id" to id, "media" to media?.optString("k"), "walkie" to walkie)
             }
             "d" -> {
                 // غيّر مدة الرسائل المؤقتة بالمحادثة
@@ -973,7 +978,7 @@ object Chat {
     }
 
     private fun contactIn(d: SQLiteDatabase, peer: String): Map<String, Any?>? =
-        d.rawQuery("SELECT peer, phone, name, unread, verified, state, muted, safety, ttl FROM contacts WHERE peer = ?", arrayOf(peer)).use { c ->
+        d.rawQuery("SELECT peer, phone, name, unread, verified, state, muted, safety, ttl, hidden FROM contacts WHERE peer = ?", arrayOf(peer)).use { c ->
             if (!c.moveToFirst()) null
             else mapOf(
                 "peer" to c.getString(0),
@@ -985,8 +990,18 @@ object Chat {
                 "muted" to (c.getInt(6) == 1),
                 "safety" to c.getInt(7),
                 "ttl" to c.getLong(8),
+                "hidden" to (c.getInt(9) == 1),
             )
         }
+
+    /** الدفعة ٥: إخفاء محادثة (أو إظهارها). */
+    @Synchronized
+    fun setHidden(ctx: Context, peer: String, hidden: Boolean): Boolean {
+        val d = db(ctx)
+        if (stateOf(d, peer) == null) return false
+        d.execSQL("UPDATE contacts SET hidden = ? WHERE peer = ?", arrayOf<Any>(if (hidden) 1 else 0, peer))
+        return true
+    }
 
     /** كتم إشعارات محادثة (أو إلغاؤه). */
     @Synchronized
@@ -1016,7 +1031,7 @@ object Chat {
         return d.rawQuery(
             "SELECT m.peer, m.ts, m.body, c.name, c.phone, c.state FROM messages m " +
                 "JOIN contacts c ON c.peer = m.peer " +
-                "WHERE m.dir = $SYSTEM AND (m.id LIKE 'call-%' OR m.body LIKE '📞 %' OR m.body LIKE '🎥 %') " +
+                "WHERE c.hidden = 0 AND m.dir = $SYSTEM AND (m.id LIKE 'call-%' OR m.body LIKE '📞 %' OR m.body LIKE '🎥 %') " +
                 "ORDER BY m.ts DESC LIMIT $n",
             arrayOf<String>(),
         ).use { c ->
@@ -1041,14 +1056,14 @@ object Chat {
 
     /** قائمة الدردشات: الأحدث فوق، مع آخر رسالة. */
     @Synchronized
-    fun chats(ctx: Context): List<Map<String, Any?>> {
+    fun chats(ctx: Context, hidden: Boolean = false): List<Map<String, Any?>> {
         val d = db(ctx)
         sweepIn(d)
         return d.rawQuery(
             "SELECT c.peer, c.phone, c.name, c.unread, m.body, m.ts, m.dir, m.status, c.state, m.deleted, m.media, c.muted, c.ttl FROM contacts c " +
                 "LEFT JOIN messages m ON m.id = (SELECT id FROM messages WHERE peer = c.peer ORDER BY pos DESC LIMIT 1) " +
-                "ORDER BY c.last_ts DESC LIMIT 500",
-            arrayOf<String>(),
+                "WHERE c.hidden = ? ORDER BY c.last_ts DESC LIMIT 500",
+            arrayOf(if (hidden) "1" else "0"),
         ).use { c ->
             val out = mutableListOf<Map<String, Any?>>()
             while (c.moveToNext()) {
@@ -1066,6 +1081,7 @@ object Chat {
                     "mkind" to (if (c.isNull(10)) null else JSONObject(c.getString(10)).optString("k")),
                     "muted" to (c.getInt(11) == 1),
                     "ttl" to c.getLong(12),
+                    "hidden" to hidden,
                 ))
             }
             out
@@ -1141,6 +1157,7 @@ object Chat {
                     base["mthumb"] = md.optString("th").ifEmpty { null }
                     base["mname"] = md.optString("name").ifEmpty { null }
                     base["mmime"] = md.optString("mime").ifEmpty { null }
+                    base["mwalkie"] = md.optBoolean("w")
                     base["mstate"] = c.getInt(13)
                 }
                 out.add(base)
@@ -1166,7 +1183,8 @@ object Chat {
                 if (c.isNull(1)) {
                     out.add(body)
                 } else {
-                    val label = mediaLabel(JSONObject(c.getString(1)).optString("k"))
+                    val mj = JSONObject(c.getString(1))
+                    val label = if (mj.optBoolean("w")) "📻 لاسلكي" else mediaLabel(mj.optString("k"))
                     out.add(if (body.isEmpty()) label else "$label: $body")
                 }
             }
@@ -1216,6 +1234,8 @@ object Chat {
         val th = md.optString("th")
         if (th.isNotEmpty() && th.length <= MAX_THUMB) out.put("th", th)
         safeName(md.optString("name"))?.let { out.put("name", it) }
+        // الدفعة ٥: رسالة لاسلكي (صوت بيشتغل لحاله عند المستلم)
+        if (kind == "voice" && md.optBoolean("w")) out.put("w", true)
         return out
     }
 
@@ -1297,6 +1317,7 @@ object Chat {
             .put("dur", (p["dur"] as? Number)?.toLong() ?: 0L)
         (p["thumb"] as? String)?.takeIf { it.length <= MAX_THUMB }?.let { md.put("th", it) }
         safeName(p["name"] as? String)?.let { md.put("name", it) }
+        if (kind == "voice" && p["walkie"] == true) md.put("w", true)
         val body = caption.trim().take(MAX_TEXT)
         val q = replyTo?.takeIf { uuidRe.matches(it) }
         return tx(d) {

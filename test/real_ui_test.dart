@@ -74,11 +74,15 @@ void main() {
     expect(find.text('بحث'), findsNothing);
 
     // الكتم حقيقي
+    await tester.ensureVisible(find.text('كتم الإشعارات'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('كتم الإشعارات'));
     await tester.pumpAndSettle();
     expect(calls.where((c) => c.method == 'setMuted').single.arguments, {'peer': peer, 'muted': true});
 
     // الحظر: تأكيد أول. «إلغاء» ما بيعمل شي
+    await tester.ensureVisible(find.text('حظر ليلى'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('حظر ليلى'));
     await tester.pumpAndSettle();
     expect(find.text('حظر ليلى؟'), findsOneWidget);
@@ -86,6 +90,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(calls.any((c) => c.method == 'setBlocked'), isFalse);
 
+    await tester.ensureVisible(find.text('حظر ليلى'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('حظر ليلى'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('حظر'));
@@ -113,6 +119,8 @@ void main() {
     };
     await tester.pumpWidget(const MaterialApp(home: ContactInfoScreen(peer: peer)));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('الإبلاغ عن مستخدم'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('الإبلاغ عن مستخدم'));
     await tester.pumpAndSettle();
     expect(posts, isEmpty); // لسا ما أكّد
@@ -125,6 +133,8 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
 
     // سيرفر قديم (not_found): رسالة واضحة وبس
+    await tester.ensureVisible(find.text('الإبلاغ عن مستخدم'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('الإبلاغ عن مستخدم'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('إبلاغ'));

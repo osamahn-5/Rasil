@@ -60,6 +60,21 @@ void listenDeviceEvents({required void Function() onNetUp}) {
   });
 }
 
+/// الدفعة ٥: قفل الموبايل (بصمة أو رمز) قبل المحادثات المخفية.
+/// بيرجّع ok / none (الموبايل بلا قفل) / fail.
+Future<String> deviceAuth() async {
+  try {
+    final r = await _channel.invokeMethod<Object>('deviceAuth');
+    if (r == true) return 'ok';
+    if (r == 'none') return 'none';
+    return 'fail';
+  } on MissingPluginException {
+    return 'none';
+  } catch (_) {
+    return 'fail';
+  }
+}
+
 /// بيفتح صفحة إشعارات رَسيل بإعدادات أندرويد (الصوت، الأهمية، الإيقاف).
 Future<void> openNotificationSettings() async {
   try {

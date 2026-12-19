@@ -72,6 +72,9 @@ object Media {
     fun playDir(ctx: Context) = File(ctx.cacheDir, "play").apply { mkdirs() }
     fun storeDir(ctx: Context) = File(ctx.filesDir, "media").apply { mkdirs() }
 
+    // الدفعة ٤: نسخة مفكوكة من ملف (مستند) لتطبيق تاني يفتحه. بتنمسح بعد ساعة وعند كل تشغيل.
+    fun openDir(ctx: Context) = File(ctx.cacheDir, "open").apply { mkdirs() }
+
     /**
      * وقت بلّش التطبيق (RasilApp.onCreate): منمسح كل الملفات المؤقتة غير المشفّرة.
      * - play/: نسخ مفكوكة للعرض، وما في شي عم يشتغل لسا (العملية جديدة).
@@ -80,7 +83,7 @@ object Media {
      *   ما إلو لزوم بعد ما العملية ماتت (حتى ملف الكاميرا: cameraFile بيضيع معها).
      */
     fun purgeTempOnStart(ctx: Context) {
-        for (n in listOf("prep", "play")) {
+        for (n in listOf("prep", "play", "open")) {
             try {
                 File(ctx.cacheDir, n).listFiles()?.forEach { it.deleteRecursively() }
             } catch (_: Exception) {
@@ -91,8 +94,8 @@ object Media {
     /** ملفات مؤقتة قديمة (أكتر من ساعة): منمسحها. */
     fun cleanTemp(ctx: Context) {
         val old = System.currentTimeMillis() - 60 * 60 * 1000
-        for (d in listOf(prepDir(ctx), playDir(ctx))) {
-            d.listFiles()?.forEach { if (it.lastModified() < old) it.delete() }
+        for (d in listOf(prepDir(ctx), playDir(ctx), openDir(ctx))) {
+            d.listFiles()?.forEach { if (it.lastModified() < old) it.deleteRecursively() }
         }
     }
 
@@ -165,6 +168,101 @@ object Media {
             "kind" to "image", "path" to out.absolutePath, "mime" to "image/jpeg",
             "w" to w, "h" to h, "dur" to 0, "thumb" to thumb, "size" to out.length(),
         )
+    }
+
+    /**
+     * الدفعة ٤: أي ملف (PDF، Word، APK، ZIP…) بدون ضغط: منسخه متل ما هو لمجلد مؤقت.
+     * التشفير بيصير بعدها مباشرة بـ addMedia (متل الصور).
+     */
+    fun prepareFile(ctx: Context, uri: Uri): Map<String, Any?> {
+        val cr = ctx.contentResolver
+        var name: String? = null
+        var size = -1L
+        try {
+            cr.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE), null, null, null)
+                ?.use { c ->
+                    if (c.moveToFirst()) {
+                        if (!c.isNull(0)) name = c.getString(0)
+                        if (!c.isNull(1)) size = c.getLong(1)
+                    }
+                }
+        } catch (_: Exception) {
+        }
+        if (size > MAX_FILE) throw IllegalArgumentException("too_big")
+        val out = File(prepDir(ctx), UUID.randomUUID().toString() + ".bin")
+        var copied = 0L
+        try {
+            (cr.openInputStream(uri) ?: throw IllegalArgumentException("bad_file")).use { input ->
+                FileOutputStream(out).use { os ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        copied += n
+                        if (copied > MAX_FILE) throw IllegalArgumentException("too_big")
+                        os.write(buf, 0, n)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            out.delete()
+            throw e
+        }
+        if (copied <= 0) {
+            out.delete()
+            throw IllegalArgumentException("bad_file")
+        }
+        val mime = (cr.getType(uri) ?: "application/octet-stream").take(40)
+        return mapOf(
+            "kind" to "file", "path" to out.absolutePath, "mime" to mime,
+            "name" to (Chat.safeName(name) ?: "ملف"), "w" to 0, "h" to 0, "dur" to 0, "size" to copied,
+        )
+    }
+
+    /** ملف مفكوك بمجلد مؤقت باسمه الأصلي، لتطبيق تاني يفتحه (عبر FileProvider). */
+    fun openCopy(ctx: Context, plain: File, name: String): File {
+        val dir = File(openDir(ctx), UUID.randomUUID().toString()).apply { mkdirs() }
+        val dest = File(dir, name)
+        if (!plain.renameTo(dest)) {
+            plain.copyTo(dest, overwrite = true)
+            plain.delete()
+        }
+        return dest
+    }
+
+    /** نسخة بمجلد التنزيلات (Download/Rasil). المستخدم طلبها بإيده. */
+    fun saveToDownloads(ctx: Context, plain: File, name: String, mime: String): Boolean {
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
+                    put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime.ifEmpty { "application/octet-stream" })
+                    put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/Rasil")
+                    put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val uri = ctx.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: return false
+                ctx.contentResolver.openOutputStream(uri)?.use { os -> plain.inputStream().use { it.copyTo(os) } }
+                values.clear()
+                values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+                ctx.contentResolver.update(uri, values, null, null)
+            } else {
+                @Suppress("DEPRECATION")
+                val base = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+                val dir = File(base, "Rasil").apply { mkdirs() }
+                var out = File(dir, name)
+                var i = 1
+                while (out.exists() && i < 100) {
+                    out = File(dir, "(${i++}) $name")
+                }
+                plain.inputStream().use { input -> out.outputStream().use { input.copyTo(it) } }
+            }
+            return true
+        } catch (e: Exception) {
+            return false
+        } finally {
+            plain.delete()
+        }
     }
 
     private class VideoInfo(val dur: Long, val thumb: String?, val w: Int, val h: Int, val fps: Float)

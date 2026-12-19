@@ -57,6 +57,11 @@ class MainActivity : FlutterActivity() {
                         if (kind == "video") putExtra(MediaStore.EXTRA_DURATION_LIMIT, (Media.MAX_VIDEO_MS / 1000).toInt())
                     }
                     .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } else if (kind == "file") {
+                // أي ملف: منتقي الملفات تبع النظام (ما بيحتاج إذن، والتطبيق بيشوف بس يلي اخترته)
+                Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .setType("*/*")
+                    .addCategory(Intent.CATEGORY_OPENABLE)
             } else if (Build.VERSION.SDK_INT >= 33) {
                 // منتقي الصور الجديد: ما بيحتاج أي إذن، والتطبيق بيشوف بس يلي اخترته
                 Intent(MediaStore.ACTION_PICK_IMAGES).setType(if (kind == "video") "video/*" else "image/*")
@@ -93,7 +98,15 @@ class MainActivity : FlutterActivity() {
         val ctx = applicationContext
         val cam = cameraFile
         cameraFile = null
-        if (pickKind == "video") {
+        if (pickKind == "file") {
+            worker.execute {
+                try {
+                    finishPick(Media.prepareFile(ctx, uri))
+                } catch (e: Exception) {
+                    finishPick(null, if (e.message == "too_big") "too_big" else "bad_file")
+                }
+            }
+        } else if (pickKind == "video") {
             Media.prepareVideo(ctx, uri) { out, err ->
                 cam?.delete()
                 if (out != null) finishPick(out) else finishPick(null, err ?: "video_failed")
@@ -463,6 +476,13 @@ class MainActivity : FlutterActivity() {
                             )
                             "mediaCount" -> Chat.mediaCount(ctx, call.argument<String>("peer") ?: "")
                             "callHistory" -> Chat.callHistory(ctx, call.argument<Int>("limit") ?: 200)
+                            "setTtl" -> Chat.setTtl(
+                                ctx,
+                                call.argument<String>("peer") ?: "",
+                                (call.argument<Any>("ttl") as? Number)?.toLong() ?: -1L,
+                            )
+                            "sweep" -> Chat.sweep(ctx)
+                            "nextExpiry" -> Chat.nextExpiry(ctx)
                             "chats" -> Chat.chats(ctx)
                             "messages" -> Chat.messages(
                                 ctx,
@@ -731,6 +751,50 @@ class MainActivity : FlutterActivity() {
                                 "playVoice" -> {
                                     val f = Chat.mediaPlainFile(ctx, id, "m4a")
                                     f != null && Media.play(ctx, id, f, call.argument<Int>("from") ?: 0)
+                                }
+                                // الدفعة ٤: ملف/مستند ← نسخة مفكوكة باسمه ← أي تطبيق بيفتح هالنوع
+                                "openFile" -> {
+                                    val name = Chat.safeName(call.argument<String>("name")) ?: "ملف"
+                                    val mime = (call.argument<String>("mime") ?: "").ifEmpty { "application/octet-stream" }
+                                    val f = Chat.mediaPlainFile(ctx, id, "bin")
+                                    if (f == null) {
+                                        "failed"
+                                    } else {
+                                        val dest = Media.openCopy(ctx, f, name)
+                                        val uri = FileProvider.getUriForFile(this, "app.rasil.files", dest)
+                                        val view = Intent(Intent.ACTION_VIEW)
+                                            .setDataAndType(uri, mime)
+                                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        val ok = try {
+                                            packageManager.queryIntentActivities(view, 0).isNotEmpty()
+                                        } catch (_: Exception) {
+                                            false
+                                        }
+                                        if (ok) {
+                                            runOnUiThread {
+                                                try {
+                                                    startActivity(Intent.createChooser(view, name))
+                                                } catch (_: Exception) {
+                                                }
+                                            }
+                                            "ok"
+                                        } else {
+                                            dest.parentFile?.deleteRecursively()
+                                            "no_app"
+                                        }
+                                    }
+                                }
+                                "saveFile" -> {
+                                    if (Build.VERSION.SDK_INT < 29 &&
+                                        checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+                                    ) {
+                                        runOnUiThread { requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 75) }
+                                        "permission"
+                                    } else {
+                                        val f = Chat.mediaPlainFile(ctx, id, "bin")
+                                        val name = Chat.safeName(call.argument<String>("name")) ?: "Rasil_" + System.currentTimeMillis()
+                                        if (f != null && Media.saveToDownloads(ctx, f, name, call.argument<String>("mime") ?: "")) "ok" else "failed"
+                                    }
                                 }
                                 "openVideo" -> {
                                     val f = Chat.mediaPlainFile(ctx, id, "mp4")

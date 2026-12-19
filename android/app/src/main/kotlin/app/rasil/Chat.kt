@@ -70,7 +70,11 @@ object Chat {
     private const val EDIT_GRACE_MS = 10L * 60 * 1000
 
     // الدفعة ٢: الوسائط
-    private val MEDIA_KINDS = setOf("image", "video", "voice")
+    private val MEDIA_KINDS = setOf("image", "video", "voice", "file")
+
+    // الرسائل المؤقتة: مدة الحذف (ثواني). ٠ = متوقفة. ٢٤ ساعة / ٧ أيام / ٩٠ يوم
+    val TTL_CHOICES = setOf(0L, 86_400L, 604_800L, 7_776_000L)
+    private const val MAX_TTL = 7_776_000L
     private const val MAX_THUMB = 12_000
     private const val MAX_MEDIA = 100L * 1024 * 1024
     private val v4Re = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
@@ -115,6 +119,10 @@ object Chat {
         addColumn(d, "contacts", "safety", "INTEGER NOT NULL DEFAULT 0")
         // سجل المكالمات: فهرس صغير على سطور النظام بس (منها سطور المكالمات)
         d.execSQL("CREATE INDEX IF NOT EXISTS messages_sys_ts ON messages(ts) WHERE dir = $SYSTEM")
+        // الدفعة ٤: الرسائل المؤقتة (مدة المحادثة، ووقت حذف كل رسالة)
+        addColumn(d, "contacts", "ttl", "INTEGER NOT NULL DEFAULT 0")
+        addColumn(d, "messages", "expires", "INTEGER NOT NULL DEFAULT 0")
+        d.execSQL("CREATE INDEX IF NOT EXISTS messages_exp ON messages(expires) WHERE expires > 0")
         repairOrder(d)
     }
 
@@ -473,6 +481,7 @@ object Chat {
             val id = UUID.randomUUID().toString()
             val now = System.currentTimeMillis()
             val pos = nextPos(d, peer)
+            val ttl = ttlOf(d, peer)
             d.insert("messages", null, ContentValues().apply {
                 put("id", id)
                 put("peer", peer)
@@ -483,14 +492,15 @@ object Chat {
                 put("status", PENDING)
                 put("pos", pos)
                 if (q != null) put("reply_to", q)
+                if (ttl > 0) put("expires", now + ttl * 1000)
             })
             touch(d, peer, pos, now)
-            queue(d, id, peer, "t", textContent(d, c, body, now, q))
+            queue(d, id, peer, "t", textContent(d, c, body, now, q, ttl))
             mapOf("id" to id, "peer" to peer, "dir" to MINE, "body" to body, "ts" to now, "status" to PENDING)
         }
     }
 
-    private fun textContent(d: SQLiteDatabase, c: Long, body: String, ts: Long, replyTo: String? = null): JSONObject {
+    private fun textContent(d: SQLiteDatabase, c: Long, body: String, ts: Long, replyTo: String? = null, ttl: Long = 0): JSONObject {
         val o = JSONObject()
             .put("k", "t")
             .put("c", c)
@@ -499,6 +509,7 @@ object Chat {
             .put("p", metaText(d, "phone") ?: "")
             .put("n", metaText(d, "name") ?: "")
         if (replyTo != null) o.put("q", replyTo)
+        if (ttl > 0) o.put("e", ttl)
         return o
     }
 
@@ -704,7 +715,7 @@ object Chat {
             System.arraycopy(ser, 0, out, 1, ser.size)
             d.execSQL("UPDATE outbox SET tried = 1 WHERE id = ?", arrayOf<Any>(id))
             // push: بس الرسائل النصية بتصحّي موبايل المستلم بإشعار (١.٧)، العلامات لا
-            mapOf("id" to id, "peer" to peer, "body" to b64(out), "push" to (kind == "t" || kind == "x"))
+            mapOf("id" to id, "peer" to peer, "body" to b64(out), "push" to (kind == "t" || kind == "m" || kind == "x"))
         }
     }
 
@@ -821,7 +832,10 @@ object Chat {
                 val replyTo = m.optString("q").takeIf { uuidRe.matches(it) }
                 val pos = incomingPos(d, from, c)
                 val open = openPeer == from
+                // رسالة مؤقتة: العدّاد بيبلّش من وقت ما وصلت لعندي (مش من ساعة موبايله)
+                val ttl = m.optLong("e", 0).coerceIn(0, MAX_TTL)
                 d.insert("messages", null, ContentValues().apply {
+                    if (ttl > 0) put("expires", now + ttl * 1000)
                     put("id", id)
                     put("peer", from)
                     put("dir", IN)
@@ -843,6 +857,16 @@ object Chat {
                 val s = if (open && accepted) "r" else "d"
                 queueIds(d, from, "r$s", JSONObject().put("k", "r").put("s", s), listOf(id))
                 return mapOf("kind" to "text", "peer" to from, "id" to id, "media" to media?.optString("k"))
+            }
+            "d" -> {
+                // غيّر مدة الرسائل المؤقتة بالمحادثة
+                val ttl = m.optLong("s", -1)
+                if (ttl !in TTL_CHOICES || stateOf(d, from) == null) return mapOf("kind" to "ignored", "peer" to from)
+                if (ttlOf(d, from) != ttl) {
+                    d.execSQL("UPDATE contacts SET ttl = ? WHERE peer = ?", arrayOf<Any>(ttl, from))
+                    addSystem(d, from, ttlText(ttl, mine = false))
+                }
+                return mapOf("kind" to "ttl", "peer" to from, "ttl" to ttl)
             }
             "e" -> {
                 // تعديل: بس رسالة منه هو، مش محذوفة، وخلال ٢٤ ساعة من وقتها
@@ -900,16 +924,17 @@ object Chat {
                 for (i in 0 until minOf(ids.length(), 400)) {
                     val mid = ids.getString(i)
                     d.rawQuery(
-                        "SELECT c, body, ts, reply_to, media, mstate FROM messages WHERE id = ? AND peer = ? AND dir = $MINE AND deleted = 0",
+                        "SELECT c, body, ts, reply_to, media, mstate, expires FROM messages WHERE id = ? AND peer = ? AND dir = $MINE AND deleted = 0",
                         arrayOf(mid, from),
                     ).use { c ->
                         if (c.moveToFirst()) {
                             val q = if (c.isNull(3)) null else c.getString(3)
+                            val ttl = ttlFrom(c.getLong(6), c.getLong(2))
                             if (c.isNull(4)) {
-                                queue(d, mid, from, "t", textContent(d, c.getLong(0), c.getString(1), c.getLong(2), q))
+                                queue(d, mid, from, "t", textContent(d, c.getLong(0), c.getString(1), c.getLong(2), q, ttl))
                                 n++
                             } else if (c.getInt(5) == M_READY) {
-                                queue(d, mid, from, "m", mediaContent(d, c.getLong(0), c.getString(1), c.getLong(2), JSONObject(c.getString(4)), q))
+                                queue(d, mid, from, "m", mediaContent(d, c.getLong(0), c.getString(1), c.getLong(2), JSONObject(c.getString(4)), q, ttl))
                                 n++
                             }
                         }
@@ -948,7 +973,7 @@ object Chat {
     }
 
     private fun contactIn(d: SQLiteDatabase, peer: String): Map<String, Any?>? =
-        d.rawQuery("SELECT peer, phone, name, unread, verified, state, muted, safety FROM contacts WHERE peer = ?", arrayOf(peer)).use { c ->
+        d.rawQuery("SELECT peer, phone, name, unread, verified, state, muted, safety, ttl FROM contacts WHERE peer = ?", arrayOf(peer)).use { c ->
             if (!c.moveToFirst()) null
             else mapOf(
                 "peer" to c.getString(0),
@@ -959,6 +984,7 @@ object Chat {
                 "state" to c.getInt(5),
                 "muted" to (c.getInt(6) == 1),
                 "safety" to c.getInt(7),
+                "ttl" to c.getLong(8),
             )
         }
 
@@ -1017,8 +1043,9 @@ object Chat {
     @Synchronized
     fun chats(ctx: Context): List<Map<String, Any?>> {
         val d = db(ctx)
+        sweepIn(d)
         return d.rawQuery(
-            "SELECT c.peer, c.phone, c.name, c.unread, m.body, m.ts, m.dir, m.status, c.state, m.deleted, m.media, c.muted FROM contacts c " +
+            "SELECT c.peer, c.phone, c.name, c.unread, m.body, m.ts, m.dir, m.status, c.state, m.deleted, m.media, c.muted, c.ttl FROM contacts c " +
                 "LEFT JOIN messages m ON m.id = (SELECT id FROM messages WHERE peer = c.peer ORDER BY pos DESC LIMIT 1) " +
                 "ORDER BY c.last_ts DESC LIMIT 500",
             arrayOf<String>(),
@@ -1038,6 +1065,7 @@ object Chat {
                     "deleted" to (!c.isNull(9) && c.getInt(9) == 1),
                     "mkind" to (if (c.isNull(10)) null else JSONObject(c.getString(10)).optString("k")),
                     "muted" to (c.getInt(11) == 1),
+                    "ttl" to c.getLong(12),
                 ))
             }
             out
@@ -1059,6 +1087,7 @@ object Chat {
         ids: List<String>? = null,
     ): List<Map<String, Any?>> {
         val d = db(ctx)
+        sweepIn(d)
         val n = limit.coerceIn(1, 1000)
         val args = mutableListOf(peer)
         val where = when {
@@ -1110,6 +1139,8 @@ object Chat {
                     base["mh"] = md.optInt("h")
                     base["mdur"] = md.optLong("dur")
                     base["mthumb"] = md.optString("th").ifEmpty { null }
+                    base["mname"] = md.optString("name").ifEmpty { null }
+                    base["mmime"] = md.optString("mime").ifEmpty { null }
                     base["mstate"] = c.getInt(13)
                 }
                 out.add(base)
@@ -1156,7 +1187,7 @@ object Chat {
         "image" -> "📷 صورة"
         "video" -> "🎥 فيديو"
         "voice" -> "🎤 رسالة صوتية"
-        else -> "ملف"
+        else -> "📎 ملف"
     }
 
     /** وصف الوسائط من رسالة واصلة: منتأكد من كل حقل قبل ما نخزّنه. */
@@ -1184,10 +1215,19 @@ object Chat {
             .put("dur", md.optLong("dur").coerceIn(0, 20L * 60 * 1000))
         val th = md.optString("th")
         if (th.isNotEmpty() && th.length <= MAX_THUMB) out.put("th", th)
+        safeName(md.optString("name"))?.let { out.put("name", it) }
         return out
     }
 
-    private fun mediaContent(d: SQLiteDatabase, c: Long, caption: String, ts: Long, md: JSONObject, replyTo: String?): JSONObject {
+    /** اسم ملف آمن للعرض والحفظ: بدون مجلدات ولا رموز تحكّم، ١٢٠ حرف بالكتير. */
+    fun safeName(raw: String?): String? {
+        val n = (raw ?: "").substringAfterLast('/').substringAfterLast('\\')
+            .filter { it >= ' ' && it != '\u007f' && it !in "<>:\"|?*" }
+            .trim().trimStart('.').take(120)
+        return n.ifEmpty { null }
+    }
+
+    private fun mediaContent(d: SQLiteDatabase, c: Long, caption: String, ts: Long, md: JSONObject, replyTo: String?, ttl: Long = 0): JSONObject {
         val o = JSONObject()
             .put("k", "m")
             .put("c", c)
@@ -1197,6 +1237,7 @@ object Chat {
             .put("p", metaText(d, "phone") ?: "")
             .put("n", metaText(d, "name") ?: "")
         if (replyTo != null) o.put("q", replyTo)
+        if (ttl > 0) o.put("e", ttl)
         return o
     }
 
@@ -1255,6 +1296,7 @@ object Chat {
             .put("h", (p["h"] as? Number)?.toInt() ?: 0)
             .put("dur", (p["dur"] as? Number)?.toLong() ?: 0L)
         (p["thumb"] as? String)?.takeIf { it.length <= MAX_THUMB }?.let { md.put("th", it) }
+        safeName(p["name"] as? String)?.let { md.put("name", it) }
         val body = caption.trim().take(MAX_TEXT)
         val q = replyTo?.takeIf { uuidRe.matches(it) }
         return tx(d) {
@@ -1281,6 +1323,8 @@ object Chat {
                 put("media", md.toString())
                 put("mstate", M_SENDING)
                 if (q != null) put("reply_to", q)
+                val ttl = ttlOf(d, peer)
+                if (ttl > 0) put("expires", now + ttl * 1000)
             })
             touch(d, peer, pos, now)
             mapOf("id" to id, "mid" to mid, "path" to enc.absolutePath, "size" to size, "peer" to peer)
@@ -1322,16 +1366,19 @@ object Chat {
         val d = db(ctx)
         return tx(d) {
             val row = d.rawQuery(
-                "SELECT peer, c, body, ts, media, reply_to FROM messages WHERE id = ? AND dir = $MINE AND deleted = 0 AND media IS NOT NULL AND mstate IN ($M_SENDING, $M_FAILED)",
+                "SELECT peer, c, body, ts, media, reply_to, expires FROM messages WHERE id = ? AND dir = $MINE AND deleted = 0 AND media IS NOT NULL AND mstate IN ($M_SENDING, $M_FAILED)",
                 arrayOf(id),
             ).use { c ->
                 if (!c.moveToFirst()) null
-                else listOf(c.getString(0), c.getLong(1), c.getString(2), c.getLong(3), c.getString(4), if (c.isNull(5)) null else c.getString(5))
+                else listOf(
+                    c.getString(0), c.getLong(1), c.getString(2), c.getLong(3), c.getString(4),
+                    if (c.isNull(5)) null else c.getString(5), ttlFrom(c.getLong(6), c.getLong(3)),
+                )
             } ?: return@tx false
             d.execSQL("UPDATE messages SET mstate = $M_READY, status = $PENDING WHERE id = ?", arrayOf<Any>(id))
             queue(
                 d, id, row[0] as String, "m",
-                mediaContent(d, row[1] as Long, row[2] as String, row[3] as Long, JSONObject(row[4] as String), row[5] as String?),
+                mediaContent(d, row[1] as Long, row[2] as String, row[3] as Long, JSONObject(row[4] as String), row[5] as String?, row[6] as Long),
             )
             true
         }
@@ -1419,6 +1466,90 @@ object Chat {
         out.outputStream().use { MediaCrypto.decrypt(f, key, it) }
         return out
     }
+
+    // ───────────── الدفعة ٤: الرسائل المؤقتة ─────────────
+
+    private fun ttlOf(d: SQLiteDatabase, peer: String): Long =
+        d.rawQuery("SELECT ttl FROM contacts WHERE peer = ?", arrayOf(peer)).use { c ->
+            if (c.moveToFirst()) c.getLong(0) else 0L
+        }
+
+    /** مدة رسالة مني من وقت حذفها (لإعادة إرسالها بنفس المدة). */
+    private fun ttlFrom(expires: Long, ts: Long): Long =
+        if (expires <= 0) 0L else ((expires - ts) / 1000).coerceIn(1, MAX_TTL)
+
+    private fun ttlLabel(ttl: Long): String = when (ttl) {
+        86_400L -> "٢٤ ساعة"
+        604_800L -> "٧ أيام"
+        7_776_000L -> "٩٠ يوماً"
+        else -> ""
+    }
+
+    private fun ttlText(ttl: Long, mine: Boolean): String = when {
+        ttl == 0L && mine -> "⏱ أوقفتَ الرسائل المؤقتة."
+        ttl == 0L -> "⏱ أوقف الطرف الآخر الرسائل المؤقتة."
+        mine -> "⏱ فعّلتَ الرسائل المؤقتة: الرسائل الجديدة تُحذف بعد ${ttlLabel(ttl)}."
+        else -> "⏱ فعّل الطرف الآخر الرسائل المؤقتة: الرسائل الجديدة تُحذف بعد ${ttlLabel(ttl)}."
+    }
+
+    /**
+     * غيّرت مدة الرسائل المؤقتة: منحفظها، منكتب سطر بالمحادثة، ومنبعتها للطرف التاني
+     * (مشفّرة، بالدور متل أي رسالة، فبتوصل بالترتيب الصح).
+     */
+    @Synchronized
+    fun setTtl(ctx: Context, peer: String, ttl: Long): Boolean {
+        val d = db(ctx)
+        if (ttl !in TTL_CHOICES) return false
+        val st = stateOf(d, peer) ?: return false
+        if (st == STATE_BLOCKED) return false
+        if (ttlOf(d, peer) == ttl) return true
+        return tx(d) {
+            d.execSQL("UPDATE contacts SET ttl = ? WHERE peer = ?", arrayOf<Any>(ttl, peer))
+            addSystem(d, peer, ttlText(ttl, mine = true))
+            queue(
+                d, UUID.randomUUID().toString(), peer, "d",
+                JSONObject().put("k", "d").put("s", ttl).put("ts", System.currentTimeMillis()),
+            )
+            true
+        }
+    }
+
+    /** بيمسح الرسائل يلي خلصت مدتها (فعلياً، مع ملفاتها). بيرجّع المحادثات يلي تغيّرت. */
+    private fun sweepIn(d: SQLiteDatabase): List<String> {
+        val now = System.currentTimeMillis()
+        val rows = d.rawQuery(
+            "SELECT id, peer, media FROM messages WHERE expires > 0 AND expires <= ? LIMIT 2000",
+            arrayOf(now.toString()),
+        ).use { c ->
+            val out = mutableListOf<Triple<String, String, String?>>()
+            while (c.moveToNext()) out.add(Triple(c.getString(0), c.getString(1), if (c.isNull(2)) null else c.getString(2)))
+            out
+        }
+        if (rows.isEmpty()) return emptyList()
+        val peers = rows.map { it.second }.distinct()
+        tx(d) {
+            for ((id, _, _) in rows) {
+                d.delete("messages", "id = ?", arrayOf(id))
+                d.delete("outbox", "id = ?", arrayOf(id))
+            }
+            for (p in peers) recountUnread(d, p)
+        }
+        for ((_, _, media) in rows) if (media != null) dropMediaFile(media)
+        return peers
+    }
+
+    @Synchronized
+    fun sweep(ctx: Context): List<String> {
+        appDir = ctx.filesDir
+        return sweepIn(db(ctx))
+    }
+
+    /** أقرب وقت رح تنحذف فيه رسالة (لحتى فلاتر تعرف إمتى تحدّث). ٠ = ما في. */
+    @Synchronized
+    fun nextExpiry(ctx: Context): Long =
+        db(ctx).rawQuery("SELECT MIN(expires) FROM messages WHERE expires > 0", arrayOf<String>()).use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L
+        }
 
     // ───────────── الدفعة ٣: إشارات المكالمات (مشفّرة من طرف لطرف) ─────────────
 

@@ -7,6 +7,7 @@ import '../../services/messenger.dart';
 import '../../theme/rasil_palette.dart';
 import '../../theme/rasil_widgets.dart';
 import '../../widgets/common.dart';
+import '../../widgets/disappearing.dart';
 import 'safety_number_screen.dart';
 
 /// معلومات الشخص الحقيقية (من الخزنة): الاسم، الرقم، الكتم، الحظر، الإبلاغ.
@@ -256,6 +257,15 @@ class _ContactInfoScreenState extends State<ContactInfoScreen> {
                       builder: (_) => SafetyNumberScreen(peer: widget.peer, title: _title),
                     )),
                   ),
+                  if (!_blocked)
+                    SettingRow(
+                      key: const Key('ttl-row'),
+                      icon: Icons.timer_outlined,
+                      title: 'الرسائل المؤقتة',
+                      subtitle: c.ttl > 0 ? 'تُحذف بعد ${ttlLabel(c.ttl)}' : 'متوقفة',
+                      chevron: true,
+                      onTap: () => chooseDisappearing(context, c),
+                    ),
                   SettingRow(
                     icon: Icons.notifications_off_outlined,
                     title: 'كتم الإشعارات',

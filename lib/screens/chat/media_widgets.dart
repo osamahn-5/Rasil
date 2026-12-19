@@ -24,6 +24,7 @@ class MediaContent extends StatelessWidget {
         final p = prog[m.id];
         return switch (md.kind) {
           MediaKind.voice => _Voice(m: m, md: md, progress: p),
+          MediaKind.file => FileTile(m: m, md: md, progress: p),
           _ => _Visual(m: m, md: md, progress: p),
         };
       },
@@ -278,6 +279,128 @@ class _Voice extends StatelessWidget {
   }
 }
 
+/// الدفعة ٤: ملف أو مستند (PDF، Word، ZIP…): أيقونة بنوعه، اسمه وحجمه.
+/// كبسة: تنزيل (إذا لسا ما نزل) أو فتح بتطبيق تاني.
+class FileTile extends StatelessWidget {
+  const FileTile({super.key, required this.m, required this.md, required this.progress});
+
+  final ChatMsg m;
+  final MediaInfo md;
+  final double? progress;
+
+  static IconData iconFor(String ext) => switch (ext) {
+        'PDF' => Icons.picture_as_pdf_rounded,
+        'DOC' || 'DOCX' || 'TXT' || 'RTF' || 'ODT' => Icons.description_rounded,
+        'XLS' || 'XLSX' || 'CSV' || 'ODS' => Icons.table_chart_rounded,
+        'PPT' || 'PPTX' || 'ODP' => Icons.slideshow_rounded,
+        'ZIP' || 'RAR' || '7Z' || 'TAR' || 'GZ' => Icons.folder_zip_rounded,
+        'APK' => Icons.android_rounded,
+        'MP3' || 'M4A' || 'WAV' || 'OGG' || 'AAC' || 'FLAC' => Icons.audio_file_rounded,
+        _ => Icons.insert_drive_file_rounded,
+      };
+
+  Future<void> _tap(BuildContext context) async {
+    switch (md.state) {
+      case MediaState.ready:
+        final r = await MediaService.instance.openFile(m.id, md);
+        if (!context.mounted) return;
+        if (r == 'no_app') {
+          showRasilSnack(context, 'لا يوجد تطبيق يفتح هذا النوع من الملفات. يمكنك حفظه في التنزيلات.');
+        } else if (r != 'ok') {
+          showRasilSnack(context, 'تعذّر فتح الملف.');
+        }
+      case MediaState.remote:
+        if (!m.mine) MediaService.instance.download(m.id);
+      case MediaState.failed:
+        if (m.mine) {
+          MediaService.instance.upload(m.id);
+        } else {
+          showRasilSnack(context, 'لم يعد هذا الملف متوفراً.');
+        }
+      case MediaState.sending:
+        break;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = m.mine ? Colors.white : RasilPalette.navy;
+    final ext = md.extLabel;
+    final width = MediaQuery.sizeOf(context).width * 0.62;
+    Widget badge;
+    if (progress != null || md.state == MediaState.sending) {
+      final v = progress;
+      badge = SizedBox(
+        width: 24,
+        height: 24,
+        child: CircularProgressIndicator(strokeWidth: 2.5, color: fg, value: v != null && v > 0.02 ? v : null),
+      );
+    } else {
+      badge = Icon(
+        switch (md.state) {
+          MediaState.remote => Icons.download_rounded,
+          MediaState.failed => m.mine ? Icons.refresh_rounded : Icons.error_outline_rounded,
+          _ => iconFor(ext),
+        },
+        color: fg,
+        size: 26,
+      );
+    }
+    final status = switch (md.state) {
+      MediaState.remote => 'اضغط للتنزيل',
+      MediaState.sending => 'جارٍ الرفع…',
+      MediaState.failed => m.mine ? 'فشل الرفع، اضغط لإعادة المحاولة' : 'غير متوفر',
+      MediaState.ready => 'اضغط للفتح',
+    };
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: () => _tap(context),
+      child: Container(
+        width: width,
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(
+          color: fg.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 44,
+              height: 44,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(color: fg.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(10)),
+              child: badge,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    md.name ?? 'ملف',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    textDirection: TextDirection.ltr,
+                    style: TextStyle(color: fg, fontWeight: FontWeight.w600, fontSize: 14),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '$ext · ${sizeLabel(md.size)} · $status',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: fg.withValues(alpha: 0.7), fontSize: 11),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 /// عرض صورة كاملة (تكبير وتصغير بالأصابع).
 class ImageViewer extends StatelessWidget {
   const ImageViewer({super.key, required this.id});
@@ -338,6 +461,28 @@ class _MediaPreviewScreenState extends State<MediaPreviewScreen> {
     Widget preview;
     if (p.kind == MediaKind.image) {
       preview = Image.file(File(p.path), fit: BoxFit.contain);
+    } else if (p.kind == MediaKind.file) {
+      final name = p.name.isEmpty ? 'ملف' : p.name;
+      final i = name.lastIndexOf('.');
+      final ext = i < 0 || name.length - i > 6 ? 'ملف' : name.substring(i + 1).toUpperCase();
+      preview = Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(FileTile.iconFor(ext), color: Colors.white, size: 84),
+            const SizedBox(height: 16),
+            Text(
+              name,
+              textAlign: TextAlign.center,
+              textDirection: TextDirection.ltr,
+              style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 6),
+            Text('$ext · ${sizeLabel(p.size)}', style: const TextStyle(color: Colors.white70, fontSize: 14)),
+          ],
+        ),
+      );
     } else {
       preview = Stack(
         alignment: Alignment.center,
@@ -358,7 +503,11 @@ class _MediaPreviewScreenState extends State<MediaPreviewScreen> {
         foregroundColor: Colors.white,
         elevation: 0,
         title: Text(
-          p.kind == MediaKind.video ? 'فيديو · ${durLabel(p.duration)} · ${sizeLabel(p.size)}' : sizeLabel(p.size),
+          switch (p.kind) {
+            MediaKind.video => 'فيديو · ${durLabel(p.duration)} · ${sizeLabel(p.size)}',
+            MediaKind.file => 'إرسال ملف',
+            _ => sizeLabel(p.size),
+          },
           style: const TextStyle(color: Colors.white, fontSize: 15),
         ),
       ),

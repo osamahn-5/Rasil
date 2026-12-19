@@ -132,5 +132,10 @@
         <intent>
             <action android:name="android.media.action.VIDEO_CAPTURE" />
         </intent>
+        <!-- الدفعة ٤: نعرف إذا في تطبيق بيفتح المستند (PDF، Word…) قبل ما نفكّه -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="*/*" />
+        </intent>
     </queries>
 </manifest>

@@ -92,6 +92,7 @@ class Messenger with WidgetsBindingObserver {
     if (_sub != null) return;
     _sub = RasilConnection.instance.frames.listen(_onFrame);
     WidgetsBinding.instance.addObserver(this);
+    unawaited(_scheduleExpiry());
   }
 
   @override
@@ -113,7 +114,35 @@ class Messenger with WidgetsBindingObserver {
     _changeTimer ??= Timer(const Duration(milliseconds: 120), () {
       _changeTimer = null;
       revision.value++;
+      _scheduleExpiry();
     });
+  }
+
+  /// الدفعة ٤: الرسائل المؤقتة. منضبط منبّه لأقرب رسالة رح تنحذف؛ لما يجي وقتها
+  /// منحدّث الشاشات (والخزنة بتمسحها فعلياً وقت القراءة). بلا أي طلب للسيرفر.
+  Timer? _expiryTimer;
+
+  Future<void> _scheduleExpiry() async {
+    final at = await ChatStore.nextExpiry();
+    _expiryTimer?.cancel();
+    _expiryTimer = null;
+    if (at <= 0) return;
+    var wait = DateTime.fromMillisecondsSinceEpoch(at).difference(DateTime.now()) + const Duration(seconds: 1);
+    if (wait < const Duration(seconds: 1)) wait = const Duration(seconds: 1);
+    if (wait > const Duration(hours: 1)) wait = const Duration(hours: 1);
+    _expiryTimer = Timer(wait, () async {
+      _expiryTimer = null;
+      await ChatStore.sweep();
+      _changed();
+    });
+  }
+
+  /// غيّرت مدة الرسائل المؤقتة بمحادثة (بتنبعت للطرف التاني مشفّرة).
+  Future<bool> setDisappearing(String peer, int seconds) async {
+    final ok = await ChatStore.setTtl(peer, seconds);
+    _changed();
+    pump();
+    return ok;
   }
 
   /// شي تغيّر بالخزنة من برّا (رسائل وصلت بالخلفية عبر الإشعار): منحدّث الشاشات.
@@ -603,6 +632,8 @@ class Messenger with WidgetsBindingObserver {
       case 'receipt':
         final ids = r?['ids'];
         if (ids is List) touch(ids.whereType<String>());
+        _changed();
+      case 'ttl':
         _changed();
       case 'retry':
         pump();

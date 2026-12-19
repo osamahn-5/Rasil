@@ -10,6 +10,7 @@ import '../../services/messenger.dart';
 import '../../theme/rasil_palette.dart';
 import '../../theme/rasil_widgets.dart';
 import '../../widgets/common.dart';
+import '../../widgets/disappearing.dart';
 import '../more/contact_info_screen.dart';
 import '../more/safety_number_screen.dart';
 import 'media_widgets.dart';
@@ -279,7 +280,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                     m.media != null &&
                     m.media!.state == MediaState.ready &&
                     m.media!.kind != MediaKind.voice)
-                  item('save', 'حفظ في المعرض', Icons.download_rounded),
+                  item(
+                    'save',
+                    m.media!.kind == MediaKind.file ? 'حفظ في التنزيلات' : 'حفظ في المعرض',
+                    Icons.download_rounded,
+                  ),
                 item('delete', 'حذف', Icons.delete_outline_rounded, color: const Color(0xFFB3423A)),
               ],
             ),
@@ -310,10 +315,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         await _delete(m);
       case 'save':
         {
-          final r = await MediaService.instance.saveToGallery(m.id, video: m.media!.kind == MediaKind.video);
+          final md = m.media!;
+          final file = md.kind == MediaKind.file;
+          final r = file
+              ? await MediaService.instance.saveFile(m.id, md)
+              : await MediaService.instance.saveToGallery(m.id, video: md.kind == MediaKind.video);
           if (!mounted) return;
           showRasilSnack(context, switch (r) {
-            'ok' => 'تم الحفظ في المعرض',
+            'ok' => file ? 'تم الحفظ في التنزيلات (Download/Rasil)' : 'تم الحفظ في المعرض',
             'permission' => 'اسمح لرَسيل بحفظ الملفات، ثم أعد المحاولة.',
             _ => 'تعذّر الحفظ.',
           });
@@ -407,6 +416,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 item('camera_image', 'التقاط صورة', Icons.photo_camera_outlined),
                 item('gallery_video', 'فيديو من المعرض', Icons.video_library_outlined),
                 item('camera_video', 'تصوير فيديو', Icons.videocam_outlined),
+                item('file', 'مستند أو ملف', Icons.insert_drive_file_outlined),
               ],
             ),
           ),
@@ -414,7 +424,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       },
     );
     if (choice == null || !mounted) return;
-    final kind = choice.endsWith('video') ? MediaKind.video : MediaKind.image;
+    final kind = choice == 'file'
+        ? MediaKind.file
+        : choice.endsWith('video')
+            ? MediaKind.video
+            : MediaKind.image;
     if (kind == MediaKind.video) showRasilSnack(context, 'جارٍ تجهيز الفيديو وضغطه…');
     PreparedMedia? p;
     try {
@@ -599,10 +613,20 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Text(_title,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: t.titleMedium),
+                                  Row(
+                                    children: [
+                                      Flexible(
+                                        child: Text(_title,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: t.titleMedium),
+                                      ),
+                                      if ((_contact?.ttl ?? 0) > 0) ...[
+                                        const SizedBox(width: 4),
+                                        const Icon(Icons.timer_outlined, size: 15, color: RasilPalette.navy),
+                                      ],
+                                    ],
+                                  ),
                                   Text(sub,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
@@ -635,8 +659,21 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   PopupMenuButton<String>(
                     tooltip: 'المزيد',
                     icon: const Icon(Icons.more_vert_rounded, color: RasilPalette.navy),
-                    onSelected: (v) => _block(v == 'block'),
+                    onSelected: (v) {
+                      if (v == 'timer') {
+                        chooseDisappearing(context, _contact!);
+                      } else {
+                        _block(v == 'block');
+                      }
+                    },
                     itemBuilder: (_) => [
+                      if (state != PeerState.blocked)
+                        PopupMenuItem(
+                          value: 'timer',
+                          child: Text(_contact!.ttl > 0
+                              ? 'الرسائل المؤقتة: ${ttlLabel(_contact!.ttl)}'
+                              : 'الرسائل المؤقتة'),
+                        ),
                       if (state == PeerState.blocked)
                         const PopupMenuItem(value: 'unblock', child: Text('إلغاء الحظر'))
                       else

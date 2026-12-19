@@ -19,8 +19,12 @@ class PreparedMedia {
   MediaKind get kind => switch (raw['kind']) {
         'video' => MediaKind.video,
         'voice' => MediaKind.voice,
+        'file' => MediaKind.file,
         _ => MediaKind.image,
       };
+
+  /// اسم الملف (للملفات والمستندات).
+  String get name => (raw['name'] ?? '') as String;
 
   String get path => raw['path'] as String;
   int get size => (raw['size'] as num?)?.toInt() ?? 0;
@@ -86,12 +90,20 @@ class MediaService {
   Future<PreparedMedia?> pick({required MediaKind kind, bool camera = false}) async {
     try {
       final m = await _call<Map<Object?, Object?>>(
-          'pick', {'kind': kind == MediaKind.video ? 'video' : 'image', 'camera': camera});
+          'pick', {
+        'kind': switch (kind) {
+          MediaKind.video => 'video',
+          MediaKind.file => 'file',
+          _ => 'image',
+        },
+        'camera': camera,
+      });
       return m == null ? null : PreparedMedia(m);
     } on PlatformException catch (e) {
       throw ChatError(e.message ?? 'failed', switch (e.message) {
         'too_long' => 'الفيديو أطول من ٥ دقائق.',
-        'too_big' => 'الملف كبير جداً بعد الضغط.',
+        'too_big' => kind == MediaKind.file ? 'الملف أكبر من ٩٥ ميغابايت.' : 'الملف كبير جداً بعد الضغط.',
+        'bad_file' => 'تعذّر قراءة الملف.',
         'no_app' => 'لا يوجد تطبيق كاميرا أو معرض.',
         'permission' => 'اسمح لرَسيل باستخدام الكاميرا، ثم أعد المحاولة.',
         'bad_image' => 'تعذّر فتح الصورة.',
@@ -509,6 +521,24 @@ class MediaService {
   Future<String> saveToGallery(String id, {required bool video}) async {
     try {
       return await _call<String>('saveToGallery', {'id': id, 'video': video}) ?? 'failed';
+    } catch (_) {
+      return 'failed';
+    }
+  }
+
+  /// الدفعة ٤: فتح مستند بتطبيق تاني. بيرجّع ok / no_app / failed.
+  Future<String> openFile(String id, MediaInfo md) async {
+    try {
+      return await _call<String>('openFile', {'id': id, 'name': md.name ?? '', 'mime': md.mime ?? ''}) ?? 'failed';
+    } catch (_) {
+      return 'failed';
+    }
+  }
+
+  /// نسخة بمجلد التنزيلات (Download/Rasil). بيرجّع ok / permission / failed.
+  Future<String> saveFile(String id, MediaInfo md) async {
+    try {
+      return await _call<String>('saveFile', {'id': id, 'name': md.name ?? '', 'mime': md.mime ?? ''}) ?? 'failed';
     } catch (_) {
       return 'failed';
     }

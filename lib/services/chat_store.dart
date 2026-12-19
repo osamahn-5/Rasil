@@ -96,7 +96,7 @@ class ChatMsg {
 }
 
 /// نوع الوسائط.
-enum MediaKind { image, video, voice }
+enum MediaKind { image, video, voice, file }
 
 /// حالة ملف الوسائط.
 enum MediaState { remote, sending, ready, failed }
@@ -112,6 +112,8 @@ class MediaInfo {
     this.height = 0,
     this.duration = Duration.zero,
     this.thumb,
+    this.name,
+    this.mime,
   });
 
   factory MediaInfo.from(Map<Object?, Object?> m) {
@@ -126,8 +128,11 @@ class MediaInfo {
       kind: switch (m['mkind']) {
         'video' => MediaKind.video,
         'voice' => MediaKind.voice,
+        'file' => MediaKind.file,
         _ => MediaKind.image,
       },
+      name: m['mname'] as String?,
+      mime: m['mmime'] as String?,
       mid: (m['mid'] ?? '') as String,
       size: (m['msize'] as num?)?.toInt() ?? 0,
       width: (m['mw'] as num?)?.toInt() ?? 0,
@@ -152,6 +157,20 @@ class MediaInfo {
   final Uint8List? thumb;
   final MediaState state;
 
+  /// اسم الملف الأصلي (للملفات والمستندات).
+  final String? name;
+
+  /// نوع الملف (MIME) لحتى الموبايل يعرف بأي تطبيق يفتحه.
+  final String? mime;
+
+  /// امتداد الملف بأحرف كبيرة («PDF»)، أو «ملف».
+  String get extLabel {
+    final n = name ?? '';
+    final i = n.lastIndexOf('.');
+    if (i < 0 || i == n.length - 1 || n.length - i > 6) return 'ملف';
+    return n.substring(i + 1).toUpperCase();
+  }
+
   /// نسبة العرض للطول (للصور والفيديو).
   double get aspect {
     if (width <= 0 || height <= 0) return kind == MediaKind.video ? 16 / 9 : 1;
@@ -163,6 +182,7 @@ String mediaLabel(MediaKind? k) => switch (k) {
       MediaKind.image => '📷 صورة',
       MediaKind.video => '🎥 فيديو',
       MediaKind.voice => '🎤 رسالة صوتية',
+      MediaKind.file => '📎 ملف',
       null => '',
     };
 
@@ -201,6 +221,16 @@ class ReplyRef {
   final bool deleted;
 }
 
+/// خيارات الرسائل المؤقتة (ثواني) ونصّها.
+const ttlChoices = <int>[0, 86400, 604800, 7776000];
+
+String ttlLabel(int s) => switch (s) {
+      86400 => '٢٤ ساعة',
+      604800 => '٧ أيام',
+      7776000 => '٩٠ يوماً',
+      _ => 'إيقاف',
+    };
+
 /// حالة الشخص عندي.
 enum PeerState { request, ok, blocked }
 
@@ -236,6 +266,7 @@ class Contact {
     this.state = PeerState.ok,
     this.muted = false,
     this.safety = SafetyState.none,
+    this.ttl = 0,
   });
 
   factory Contact.from(Map<Object?, Object?> m) => Contact(
@@ -251,6 +282,7 @@ class Contact {
         },
         muted: m['muted'] == true,
         safety: safetyFrom(m['safety']),
+        ttl: (m['ttl'] as num?)?.toInt() ?? 0,
       );
 
   final String peer;
@@ -265,6 +297,9 @@ class Contact {
 
   /// رمز الأمان: ما تحقّقت / تحقّقت / تغيّر بعد التحقق (الإرسال موقوف).
   final SafetyState safety;
+
+  /// الرسائل المؤقتة: بعد كم ثانية بتنحذف الرسائل الجديدة. ٠ = متوقفة.
+  final int ttl;
 
   /// الاسم يلي كتبه هو، وإلا رقمه.
   String get title {
@@ -300,6 +335,7 @@ class ChatSummary {
         'image' => MediaKind.image,
         'video' => MediaKind.video,
         'voice' => MediaKind.voice,
+        'file' => MediaKind.file,
         _ => null,
       },
     );
@@ -455,6 +491,18 @@ class ChatStore {
 
   static Future<int> mediaCount(String peer) async =>
       await _call<int>('mediaCount', {'peer': peer}) ?? 0;
+
+  // ───── الدفعة ٤: الرسائل المؤقتة ─────
+
+  static Future<bool> setTtl(String peer, int seconds) async =>
+      await _call<bool>('setTtl', {'peer': peer, 'ttl': seconds}) ?? false;
+
+  /// بيمسح الرسائل يلي خلصت مدتها، وبيرجّع المحادثات يلي تغيّرت.
+  static Future<List<String>> sweep() async =>
+      (await _call<List<Object?>>('sweep') ?? const []).whereType<String>().toList();
+
+  /// وقت أقرب رسالة رح تنحذف (ms)، أو ٠.
+  static Future<int> nextExpiry() async => await _call<int>('nextExpiry') ?? 0;
 
   static Future<List<CallEntry>> callHistory({int limit = 200}) async {
     final list = await _call<List<Object?>>('callHistory', {'limit': limit}) ?? const [];

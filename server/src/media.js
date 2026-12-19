@@ -18,6 +18,10 @@
 // الملكية بتتأكد بتوقيع (HMAC) بدل قراءة من القاعدة، فالأجزاء ما بتكلّف D1 شي.
 // إذا انقطع النت، الموبايل بيعيد بس الأجزاء يلي ما وصلت. R2 بيلغي الرفع الناقص لحاله بعد ٧ أيام.
 //
+// الدفعة ٦: ملفات المجموعات: to = رقم المجموعة (g…). الرفع والتنزيل بس لأعضائها.
+// كل عضو بينزّل الملف بيعمل DELETE متل العادة، بس الملف بينمسح فعلياً لما كل الأعضاء
+// ينزّلوه (صندوق المجموعة بيعدّ)، أو لما المرسل يحذفه، أو بعد ٣٠ يوم.
+//
 // القاعدة الذهبية:
 // 1. الأمان: كلمة سر الجهاز لازم لكل طلب، والملف مشفّر من طرف لطرف، ورقمه عشوائي
 //    (١٢٢ بت)، وحتى لو حدا عرف الرقم ما بيقدر ينزّله إلا المرسل والمستلم.
@@ -26,6 +30,7 @@
 //    لكل طلب قراءة وحدة من D1 (التأكد من الحساب).
 
 import { authenticate } from './account.js';
+import { GID_RE } from './group.js';
 import { DAY, fail, json, now, peppered, safeEqual } from './register.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -36,7 +41,23 @@ export const PART_BYTES = 8 * 1024 * 1024; // R2: كل الأجزاء نفس ا�
 const UPLOAD_TTL = 6 * DAY; // قبل ما R2 يلغي الرفع الناقص (٧ أيام)
 
 /** المستلم موجود ومش محظور، وحصة اليوم بتساع. قراءة وكتابة وحدة (batch). */
-async function admit(env, who, to, len) {
+async function admit(env, who, to, len, mid) {
+  if (GID_RE.test(to)) {
+    // مجموعة: لازم أكون عضو فيها (صندوق المجموعة بيسجّل الملف لحتى يعدّ مين نزّله)
+    const r = await groupBox(env, to).mediaPut(who.id, mid);
+    if (!r.ok) return fail('not_member', 404);
+    const used = await env.DB.prepare(
+      `INSERT INTO rate_limits (key, count, window_start) VALUES (?1, ?3, ?2)
+       ON CONFLICT(key) DO UPDATE SET
+         count = CASE WHEN window_start + ?4 <= ?2 THEN ?3 ELSE count + ?3 END,
+         window_start = CASE WHEN window_start + ?4 <= ?2 THEN ?2 ELSE window_start END
+       RETURNING count`,
+    )
+      .bind('mediabytes:' + who.id, now(), len, DAY)
+      .first();
+    if ((used?.count || 0) > DAILY_BYTES) return fail('quota', 429);
+    return null;
+  }
   const [dest, used] = await env.DB.batch([
     env.DB.prepare('SELECT banned FROM accounts WHERE id = ?').bind(to),
     env.DB.prepare(
@@ -53,6 +74,12 @@ async function admit(env, who, to, len) {
   return null;
 }
 
+function groupBox(env, g) {
+  return env.GROUP.get(env.GROUP.idFromName(g));
+}
+
+const validTo = (to) => ANY_UUID.test(to) || GID_RE.test(to);
+
 /** توقيع رفع على أجزاء: مربوط بالملف والرفع والمرسل والمستلم والحجم والمدة. */
 function uploadToken(env, id, upload, from, to, size, exp) {
   return peppered(env, `mp1|${id}|${upload}|${from}|${to}|${size}|${exp}`);
@@ -67,7 +94,7 @@ async function checkUpload(env, url, id, who) {
   const size = Number(q.get('size'));
   const exp = Number(q.get('exp'));
   if (!upload || upload.length > 1024 || !/^[0-9a-f]{64}$/.test(token)) return null;
-  if (!ANY_UUID.test(to) || !Number.isInteger(size) || size <= PART_BYTES || size > MAX_BYTES) return null;
+  if (!validTo(to) || !Number.isInteger(size) || size <= PART_BYTES || size > MAX_BYTES) return null;
   if (!Number.isInteger(exp) || exp < now()) return null;
   const want = await uploadToken(env, id, upload, who.id, to, size, exp);
   if (!safeEqual(want, token)) return null;
@@ -81,7 +108,7 @@ async function multipart(request, env, id, who, action) {
   if (action === 'start' && request.method === 'POST') {
     const to = url.searchParams.get('to') || '';
     const size = Number(url.searchParams.get('size'));
-    if (!ANY_UUID.test(to) || to === who.id) return fail('bad_to', 400);
+    if (!validTo(to) || to === who.id) return fail('bad_to', 400);
     // الصغير بيرتفع بطلب واحد (PUT العادي): أرخص
     if (!Number.isInteger(size) || size <= PART_BYTES || size > MAX_BYTES) return fail('bad_size', 400);
     const old = await env.MEDIA.head(key);
@@ -89,7 +116,7 @@ async function multipart(request, env, id, who, action) {
       if (old.customMetadata?.from === who.id && old.size === size) return json({ ok: true, done: true });
       return fail('exists', 409);
     }
-    const no = await admit(env, who, to, size);
+    const no = await admit(env, who, to, size, id);
     if (no) return no;
     const up = await env.MEDIA.createMultipartUpload(key, {
       customMetadata: { from: who.id, to },
@@ -179,13 +206,13 @@ export async function media(request, env, path) {
 
   if (request.method === 'PUT') {
     const to = new URL(request.url).searchParams.get('to') || '';
-    if (!ANY_UUID.test(to) || to === who.id) return fail('bad_to', 400);
+    if (!validTo(to) || to === who.id) return fail('bad_to', 400);
     const len = Number(request.headers.get('content-length') || 0);
     if (!len || len > MAX_BYTES) return fail('too_big', 413);
     if (!request.body) return fail('bad_body', 400);
     // المستلم لازم يكون حساب موجود (ما حدا بيعبّي المخزن لأرقام وهمية)،
     // ومجموع الرفع باليوم محدود. قراءة وحدة وكتابة وحدة لكل ملف.
-    const no = await admit(env, who, to, len);
+    const no = await admit(env, who, to, len, id);
     if (no) return no;
     // نفس الرقم مرتين؟ (ما لازم يصير أبداً، بس ما منكتب فوق ملف حدا)
     const old = await env.MEDIA.head(key);
@@ -207,10 +234,23 @@ export async function media(request, env, path) {
     const head = await env.MEDIA.head(key);
     if (!head) return fail('not_found', 404);
     const meta = head.customMetadata || {};
-    if (meta.from !== who.id && meta.to !== who.id) return fail('not_found', 404);
-    if (request.method === 'DELETE') {
-      await env.MEDIA.delete(key);
-      return json({ ok: true });
+    if (GID_RE.test(meta.to || '')) {
+      // ملف مجموعة: بس للأعضاء
+      const box = groupBox(env, meta.to);
+      if (request.method === 'DELETE') {
+        const r = await box.mediaSeen(who.id, id);
+        if (!r.ok) return fail('not_found', 404);
+        if (r.all) await env.MEDIA.delete(key);
+        return json({ ok: true });
+      }
+      const can = await box.mediaCan(who.id, id);
+      if (!can.ok) return fail('not_found', 404);
+    } else {
+      if (meta.from !== who.id && meta.to !== who.id) return fail('not_found', 404);
+      if (request.method === 'DELETE') {
+        await env.MEDIA.delete(key);
+        return json({ ok: true });
+      }
     }
     const obj = await env.MEDIA.get(key);
     if (!obj) return fail('not_found', 404);

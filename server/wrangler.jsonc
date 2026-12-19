@@ -20,9 +20,16 @@
 
   // صندوق بريد لكل مستخدم (Durable Object بقاعدة SQLite، مجاني)
   "durable_objects": {
-    "bindings": [{ "name": "MAILBOX", "class_name": "Mailbox" }]
+    "bindings": [
+      { "name": "MAILBOX", "class_name": "Mailbox" },
+      // الدفعة ٦: صندوق لكل مجموعة (الأعضاء + سجل الرسائل المرتّب + المكالمة الجماعية)
+      { "name": "GROUP", "class_name": "GroupBox" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Mailbox"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Mailbox"] },
+    { "tag": "v2", "new_sqlite_classes": ["GroupBox"] }
+  ],
 
   // تنظيف يومي الساعة ٣:١٧ بتوقيت غرينتش (٦:١٧ بتوقيت تركيا)
   "triggers": { "crons": ["17 3 * * *"] },
@@ -55,7 +62,7 @@
   // الموبايل بيعرضها بعد الاتصال: «يتوفر إصدار أحدث» أو «يجب التحديث».
   "vars": {
     "APP_MIN_BUILD": "0",
-    "APP_LATEST_BUILD": "8",
+    "APP_LATEST_BUILD": "11",
     "APP_URL": "https://github.com/osamahn-5/Rasil/releases"
   },
 

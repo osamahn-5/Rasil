@@ -320,7 +320,7 @@ describe('الاتصال', () => {
     const a = await newAccount();
     const s = await connect(a);
     const ready = await s.wait((f) => f.t === 'ready');
-    expect(ready.app).toMatchObject({ min: 0, latest: 8 });
+    expect(ready.app).toMatchObject({ min: 0, latest: 11 });
     s.close();
   });
 
@@ -346,7 +346,7 @@ describe('الاتصال', () => {
     const r = await exports.default.fetch(BASE + '/health');
     const j = await r.json();
     expect(j.deep).toBe(false);
-    expect(j.version).toBe('0.11.0');
+    expect(j.version).toBe('0.12.0');
   });
 });
 

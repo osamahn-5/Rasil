@@ -4,7 +4,7 @@
 //   الطلب:  {ack: [ids], send: [{id, to, body, push}]}
 //           ack: يلي استلمتهن وحفظتهن (منمسحهن من الصندوق)
 //           send: رسائل من الخلفية (علامة «وصلت» غالباً)، ٥ بالكتير
-//   الجواب: {ok, msgs: [{seq, id, from, body}], more, sent: [{id, ok, error}]}
+//   الجواب: {ok, msgs: [{seq, id, from, body}], more, sent: [{id, ok, error}], gp: [مجموعات فيها جديد]}
 //
 // الموبايل بيصحى من الإشعار وما في اتصال دايم (التطبيق مسكّر)،
 // فبيسحب رسائله بطلبين عادة: واحد بيجيب، وواحد بيقول «استلمت».
@@ -58,5 +58,5 @@ export async function inboxPull(request, env) {
 
   const box = env.MAILBOX.get(env.MAILBOX.idFromName(who.id));
   const r = await box.pull(ack, who.id, send, calls);
-  return json({ ok: true, msgs: r.msgs, more: r.more, sent: r.sent, ring: r.ring });
+  return json({ ok: true, msgs: r.msgs, more: r.more, sent: r.sent, ring: r.ring, gp: r.gp || [] });
 }

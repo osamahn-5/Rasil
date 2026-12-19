@@ -7,9 +7,12 @@
 // المرحلة ١.٦ب: جلب المفاتيح برقم الحساب كمان (لإصلاح جلسة خربانة).
 // المرحلة ١.٧ب (0.6.1): الإرسال من الخلفية (علامة «وصلت» فور الاستلام).
 // المرحلة ١.٧: الإشعارات («تنبيه فاضي» عبر FCM بـ push.js) وسحب الرسائل (inbox.js).
+// الدفعة ٦ (0.12.0): المجموعات لحد ٢٥٦ (group.js) والمكالمات الجماعية.
 // قاعدة: ما منسجّل عناوين IP ولا محتوى ولا مين حكى مع مين.
 
 export { Mailbox } from './mailbox.js';
+export { GroupBox } from './group.js';
+import { groupsKeys, groupsPull } from './groups_http.js';
 import { accountCreate, accountDelete } from './account.js';
 import { reportUser } from './report.js';
 import { admin } from './admin.js';
@@ -21,7 +24,7 @@ import { keysBundle, keysStatus, keysUpload } from './keys.js';
 import { openSocket } from './socket.js';
 import { cleanup, ipAllowed, registerStart, registerVerify, setupWebhook, telegramWebhook } from './register.js';
 
-const VERSION = '0.11.0';
+const VERSION = '0.12.0';
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -80,6 +83,7 @@ export default {
           push: pushReady(env),
           media: !!env.MEDIA,
           turn: !!(env.TURN_KEY_ID && env.TURN_KEY_TOKEN),
+          groups: !!env.GROUP,
           time: new Date().toISOString(),
         },
         db && mailbox ? 200 : 503,
@@ -131,6 +135,10 @@ export default {
           return reportUser(request, env);
         case '/v1/inbox':
           return inboxPull(request, env);
+        case '/v1/groups/pull':
+          return groupsPull(request, env);
+        case '/v1/groups/keys':
+          return groupsKeys(request, env);
         case '/tg/webhook':
           return telegramWebhook(request, env);
       }

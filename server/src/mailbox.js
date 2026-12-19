@@ -44,7 +44,23 @@
 //   سيرفر ← موبايل:  {t:'unsent', id, removed}
 //                    {t:'ready', pending, app?:{min, latest, url}}   نسخة التطبيق المطلوبة/الأحدث
 
+// الدفعة ٦ (السيرفر 0.12.0): المجموعات. كل مجموعة إلها صندوق (GroupBox بـ group.js)،
+// وصندوقي بيمرّر طلباتي إلو، وبيوصّلني رسائلها:
+//   موبايل ← سيرفر:  {t:'gcreate', rid, ids}            مجموعة جديدة (أنا مشرف)
+//                    {t:'gsend', id, g, body}            رسالة مشفّرة (Sender Keys) ← {t:'sent'|'error', id}
+//                    {t:'gpull', g, after}               الرسائل بعد after ← {t:'gmsgs', g, msgs, more, last}
+//                    {t:'gack', g, seq}                  استلمت لهون (لتنظيف السجل)
+//                    {t:'ginfo', g}                      الأعضاء ← {t:'ginfo', g, members, last, call}
+//                    {t:'gadd'|'gremove'|'gleave'|'grole', rid, g, ...}  ← {t:'gres', rid, ...}
+//                    {t:'gcall', rid, g, op:'join'|'leave'|'beat'|'state', video}  ← {t:'gres', rid, ...}
+//                    {t:'gsig', g, to, body}             إشارة مكالمة جماعية مشفّرة لمشارك
+//   سيرفر ← موبايل:  {t:'gmsg', g, seq, id, from, body} أو {..., sys}   رسالة/حدث (إذا متصل)
+//                    {t:'ready', ..., gp:[g]}            مجموعات فيها جديد (لازم gpull)
+//                    {t:'gcall', g, op:'joined'|'left'|'sig', ...}
+//   إذا مش متصل: منعلّم المجموعة بـ gpend ومنصحّيه (تنبيه واحد بالدقيقة بالكتير).
+
 import { DurableObject } from 'cloudflare:workers';
+import { GID_RE, newGid } from './group.js';
 import { sendCallWake, sendWake } from './push.js';
 
 const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // ٣٠ يوم
@@ -64,7 +80,22 @@ const SUB_MS = 10 * 60 * 1000; // اشتراك «متصل/آخر ظهور» بي
 const SUB_MAX = 50; // أكتر شي منخبّر هالعدد لما أتصل/أفصل
 const UNKNOWN_MS = 10 * 60 * 1000; // حساب مش موجود: ما منرجع نسأل صندوقه ١٠ دقايق
 // حدود بالذاكرة (الصندوق نسخة وحدة لكل حساب، فالعدّ دقيق ومجاني)
-const LIMITS = { presence: 40, peers: 6, typing: 60, unsend: 60 };
+const LIMITS = {
+  presence: 40,
+  peers: 6,
+  typing: 60,
+  unsend: 60,
+  // الدفعة ٦: المجموعات
+  gcreate: 5,
+  gadmin: 30,
+  gpull: 120,
+  ginfo: 30,
+  gcall: 40,
+  gsig: 240,
+  gack: 120,
+};
+const GROUPS_PER_DAY = 20; // مجموعات جديدة باليوم لكل حساب
+const GL_MAX = 50; // كم مجموعة منتذكّر إنها وصلتني فوراً على هالاتصال (لحد ما أأكّد)
 
 function appInfo(env) {
   const min = Number(env.APP_MIN_BUILD || 0);
@@ -116,6 +147,8 @@ export class Mailbox extends DurableObject {
     this.sql.exec('CREATE TABLE IF NOT EXISTS peers (id TEXT PRIMARY KEY, st INTEGER NOT NULL)');
     // 0.10.0: مين مشترك بـ «متصل/آخر ظهور» تبعي (لحد until)
     this.sql.exec('CREATE TABLE IF NOT EXISTS subs (id TEXT PRIMARY KEY, until INTEGER NOT NULL)');
+    // الدفعة ٦: مجموعات فيها رسائل جديدة وصاحب الصندوق مش متصل (لازم يسحبها)
+    this.sql.exec('CREATE TABLE IF NOT EXISTS gpend (g TEXT PRIMARY KEY, at INTEGER NOT NULL)');
     // آخر «عم يكتب» لكل شخص (بالذاكرة بس، مش بالقاعدة)
     this.typingAt = new Map();
     this.counters = new Map(); // نوع → {n, start}
@@ -152,6 +185,8 @@ export class Mailbox extends DurableObject {
     }
     // اتصال واحد بس لكل حساب: القديم (غالباً ميت) بيتسكّر
     for (const old of this.ctx.getWebSockets()) {
+      // رسائل مجموعات وصلته فوراً وما أكّدها: يمكن ضاعت مع الخط الميت، منرجّع نعلّمها
+      this.#keepLive(old);
       try {
         old.close(4000, 'replaced');
       } catch {
@@ -168,7 +203,11 @@ export class Mailbox extends DurableObject {
     this.#delMeta('push_at'); // صار متصل: التنبيه الجاي (إذا راح) بيطلع فوراً
     const pending = this.sql.exec('SELECT COUNT(*) AS n FROM messages').one().n;
     const app = appInfo(this.env);
-    server.send(JSON.stringify(app ? { t: 'ready', pending, app } : { t: 'ready', pending }));
+    const ready = { t: 'ready', pending };
+    if (app) ready.app = app;
+    const gp = this.#gpendList();
+    if (gp.length > 0) ready.gp = gp;
+    server.send(JSON.stringify(ready));
     this.#notifySubs(me, true);
     // الدفعة ٣: في حدا عم يرن عليه؟ (صحي من تنبيه المكالمة)
     const ring = this.#takeRing();
@@ -443,6 +482,10 @@ export class Mailbox extends DurableObject {
       return ws.send(JSON.stringify({ t: 'unsent', id, removed }));
     }
 
+    if (typeof msg.t === 'string' && msg.t.startsWith('g')) {
+      return this.#groupOp(ws, me, msg);
+    }
+
     if (msg.t === 'ack') {
       await this.ack(msg.ids);
       // إذا لسا في رسائل ناطرة ما انبعتت، منبعت الدفعة الجاية
@@ -522,6 +565,7 @@ export class Mailbox extends DurableObject {
 
   /** اتصال سكّر: إذا ما في غيره مفتوح، منسجّل آخر ظهور ومنخبّر المشتركين. */
   #wentOffline(ws) {
+    this.#keepLive(ws);
     if (this.#socket()) return; // في اتصال أحدث (الموبايل رجع اتصل): لسا متصل
     this.#setMeta('seen_at', String(Date.now())); // آخر ظهور
     const me = ws.deserializeAttachment()?.me || this.#getMeta('me');
@@ -583,6 +627,7 @@ export class Mailbox extends DurableObject {
     const more = rows.length > SEND_BATCH;
     return {
       ring: ring ? { from: ring.from, body: ring.body } : null,
+      gp: this.#gpendList(),
       sent,
       msgs: rows.slice(0, SEND_BATCH).map((r) => ({
         seq: r.seq,
@@ -795,6 +840,245 @@ export class Mailbox extends DurableObject {
     };
   }
 
+  // ───────────── الدفعة ٦: المجموعات ─────────────
+
+  #group(g) {
+    return this.env.GROUP.get(this.env.GROUP.idFromName(g));
+  }
+
+  #gpendList() {
+    return this.sql.exec('SELECT g FROM gpend ORDER BY at LIMIT 200').toArray().map((r) => r.g);
+  }
+
+  #gpendAdd(g) {
+    this.sql.exec('INSERT OR IGNORE INTO gpend (g, at) VALUES (?, ?)', g, Date.now());
+  }
+
+  /** اتصال سكّر: المجموعات يلي وصلته منها رسائل فوراً وما أكّدها، منعلّمها للسحب. */
+  #keepLive(ws) {
+    let att;
+    try {
+      att = ws.deserializeAttachment() || {};
+    } catch {
+      return;
+    }
+    const gl = att.gl || {};
+    const keys = Object.keys(gl);
+    if (keys.length === 0) return;
+    for (const g of keys) if (GID_RE.test(g)) this.#gpendAdd(g);
+    try {
+      ws.serializeAttachment({ ...att, gl: {} });
+    } catch {
+      // مسكّر
+    }
+  }
+
+  /**
+   * رسالة أو حدث من مجموعة (RPC من GroupBox). إذا أنا متصل: بتوصلني فوراً (live).
+   * إذا لا: منعلّم المجموعة ومنصحّيني. المجموعة بتوقف تبعتلي لحتى إسحب.
+   */
+  async gdeliver(myId, g, frame, push = true) {
+    if (!UUID_RE.test(myId) || !GID_RE.test(g) || typeof frame !== 'string') return { live: false };
+    if (!(await this.#isActive(myId))) return { live: false, gone: true };
+    const ws = this.#liveSocket();
+    if (ws) {
+      try {
+        ws.send(frame);
+        const att = ws.deserializeAttachment() || {};
+        const gl = { ...(att.gl || {}) };
+        if (!(g in gl) && Object.keys(gl).length >= GL_MAX) {
+          // كتير: منعلّم هي للسحب بدل ما نتذكّرها
+          this.#gpendAdd(g);
+        } else {
+          gl[g] = 1;
+          ws.serializeAttachment({ ...att, gl });
+        }
+        return { live: true };
+      } catch {
+        // الاتصال مات: متل المسكّر
+      }
+    }
+    this.#gpendAdd(g);
+    if (push) this.#maybeWake();
+    return { live: false };
+  }
+
+  /** هالشخص بيقدر يضيفني لمجموعة؟ (لازم يكون من جهات اتصالي، ومش محظور) */
+  async groupAllowed(myId, by) {
+    if (!UUID_RE.test(myId) || !UUID_RE.test(by)) return false;
+    if (!(await this.#isActive(myId))) return false;
+    return this.#peerState(by) === PEER_ALLOWED;
+  }
+
+  /** خبر مكالمة جماعية (RPC من GroupBox). بيوصل بس إذا أنا متصل هلأ. */
+  async gcallIn(myId, g, payload) {
+    if (!UUID_RE.test(myId) || !GID_RE.test(g)) return;
+    const ws = this.#liveSocket();
+    if (!ws) return;
+    try {
+      ws.send(JSON.stringify({ t: 'gcall', g, ...payload }));
+    } catch {
+      // الاتصال مات
+    }
+  }
+
+  /** سحب رسائل مجموعة من الخلفية (POST /v1/groups/pull، بعد التنبيه). */
+  async gpullFor(me, g, after) {
+    if (!UUID_RE.test(me) || !GID_RE.test(g)) return { ok: false, error: 'bad_request' };
+    let r;
+    try {
+      r = await this.#group(g).pull(me, after);
+    } catch {
+      return { ok: false, error: 'retry' };
+    }
+    if (!r.ok || !r.more) this.sql.exec('DELETE FROM gpend WHERE g = ?', g);
+    return r;
+  }
+
+  #groupsToday() {
+    const day = new Date().toISOString().slice(0, 10);
+    const raw = this.#getMeta('gcreated') || '';
+    const [d, n] = raw.split(':');
+    return { day, n: d === day ? Number(n) || 0 : 0 };
+  }
+
+  async #groupOp(ws, me, msg) {
+    const reply = (o) => {
+      try {
+        ws.send(JSON.stringify(o));
+      } catch {
+        // مسكّر
+      }
+    };
+    const rid = typeof msg.rid === 'string' && msg.rid.length <= 64 ? msg.rid : null;
+    const g = msg.g;
+
+    if (msg.t === 'gcreate') {
+      if (!this.#allow('gcreate')) return reply({ t: 'gres', rid, ok: false, error: 'too_many_requests' });
+      const today = this.#groupsToday();
+      if (today.n >= GROUPS_PER_DAY) return reply({ t: 'gres', rid, ok: false, error: 'too_many_requests' });
+      const gid = newGid();
+      let r;
+      try {
+        r = await this.#group(gid).create(gid, me, msg.ids);
+      } catch {
+        return reply({ t: 'gres', rid, ok: false, error: 'retry' });
+      }
+      if (r.ok) this.#setMeta('gcreated', `${today.day}:${today.n + 1}`);
+      return reply({ t: 'gres', rid, ...r });
+    }
+
+    if (typeof g !== 'string' || !GID_RE.test(g)) {
+      return reply(msg.t === 'gsend' ? { t: 'error', id: msg.id, error: 'bad_to' } : { t: 'gres', rid, ok: false, error: 'bad_group' });
+    }
+
+    if (msg.t === 'gsend') {
+      const id = msg.id;
+      if (typeof id !== 'string' || !UUID_RE.test(id)) return reply({ t: 'error', id, error: 'bad_id' });
+      if (this.env.SEND_LIMIT) {
+        try {
+          const { success } = await this.env.SEND_LIMIT.limit({ key: 'send:' + me });
+          if (!success) return reply({ t: 'error', id, error: 'too_many_requests' });
+        } catch {
+          // منكمّل
+        }
+      }
+      const body = fromB64(msg.body);
+      if (!body) return reply({ t: 'error', id, error: 'bad_body' });
+      let r;
+      try {
+        r = await this.#group(g).post(me, id, body, msg.push !== false);
+      } catch {
+        return reply({ t: 'error', id, error: 'retry' });
+      }
+      return reply(r.ok ? { t: 'sent', id, g, seq: r.seq } : { t: 'error', id, error: r.error || 'retry' });
+    }
+
+    if (msg.t === 'gpull') {
+      if (!this.#allow('gpull')) return reply({ t: 'gmsgs', g, ok: false, error: 'too_many_requests' });
+      const r = await this.gpullFor(me, g, msg.after);
+      // ما بقى عليّ شي من هالمجموعة على هالاتصال
+      if (r.ok && !r.more) {
+        const att = ws.deserializeAttachment() || {};
+        if (att.gl && g in att.gl) {
+          const gl = { ...att.gl };
+          delete gl[g];
+          ws.serializeAttachment({ ...att, gl });
+        }
+      }
+      return reply({ t: 'gmsgs', g, ...r });
+    }
+
+    if (msg.t === 'gack') {
+      // استلمت لهون: المجموعة بتقدر تنظّف، وما عاد لازم سحب إذا انقطع الخط
+      const att = ws.deserializeAttachment() || {};
+      if (att.gl && g in att.gl) {
+        const gl = { ...att.gl };
+        delete gl[g];
+        ws.serializeAttachment({ ...att, gl });
+      }
+      if (!this.#allow('gack')) return;
+      try {
+        await this.#group(g).ack(me, msg.seq);
+      } catch {
+        // مش مهم: التنظيف بيصير بعدين
+      }
+      return;
+    }
+
+    if (msg.t === 'ginfo') {
+      if (!this.#allow('ginfo')) return reply({ t: 'ginfo', g, ok: false, error: 'too_many_requests' });
+      try {
+        return reply({ t: 'ginfo', g, ...(await this.#group(g).info(me)) });
+      } catch {
+        return reply({ t: 'ginfo', g, ok: false, error: 'retry' });
+      }
+    }
+
+    if (msg.t === 'gsig') {
+      if (!this.#allow('gsig')) return;
+      try {
+        const r = await this.#group(g).callSignal(me, msg.to, msg.body);
+        if (!r.ok) reply({ t: 'gcall', g, op: 'sig_err', to: msg.to, error: r.error });
+      } catch {
+        reply({ t: 'gcall', g, op: 'sig_err', to: msg.to, error: 'retry' });
+      }
+      return;
+    }
+
+    if (msg.t === 'gcall') {
+      if (!this.#allow('gcall')) return reply({ t: 'gres', rid, ok: false, error: 'too_many_requests' });
+      const box = this.#group(g);
+      let r;
+      try {
+        if (msg.op === 'join') r = await box.callJoin(me, msg.video === true);
+        else if (msg.op === 'leave') r = await box.callLeave(me);
+        else if (msg.op === 'beat') r = await box.callBeat(me);
+        else if (msg.op === 'state') r = await box.callState(me);
+        else r = { ok: false, error: 'bad_request' };
+      } catch {
+        r = { ok: false, error: 'retry' };
+      }
+      return reply({ t: 'gres', rid, g, op: msg.op, ...r });
+    }
+
+    if (['gadd', 'gremove', 'gleave', 'grole'].includes(msg.t)) {
+      if (!this.#allow('gadmin')) return reply({ t: 'gres', rid, ok: false, error: 'too_many_requests' });
+      const box = this.#group(g);
+      let r;
+      try {
+        if (msg.t === 'gadd') r = await box.add(me, msg.ids);
+        else if (msg.t === 'gremove') r = await box.remove(me, msg.id);
+        else if (msg.t === 'gleave') r = await box.remove(me, me);
+        else r = await box.setRole(me, msg.id, msg.role === 1 ? 1 : 0);
+      } catch {
+        r = { ok: false, error: 'retry' };
+      }
+      if (msg.t === 'gleave' && r.ok) this.sql.exec('DELETE FROM gpend WHERE g = ?', g);
+      return reply({ t: 'gres', rid, g, ...r });
+    }
+  }
+
   /**
    * الحساب تغيّر (RPC من السيرفر):
    *  'reregister': موبايل جديد لنفس الرقم. authHash = بصمة كلمة سر الموبايل الجديد.
@@ -818,6 +1102,7 @@ export class Mailbox extends DurableObject {
     this.sql.exec('DELETE FROM messages');
     this.sql.exec('DELETE FROM peers');
     this.sql.exec('DELETE FROM subs');
+    this.sql.exec('DELETE FROM gpend');
     for (const k of ['push_token', 'push_at', 'ring', 'seen_policy', 'auth']) this.#delMeta(k);
     if (kind !== 'reregister') this.#delMeta('active');
     this.typingAt.clear();

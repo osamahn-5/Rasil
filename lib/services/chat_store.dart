@@ -535,6 +535,12 @@ class ChatStore {
 
   static Future<int> groupLast(String g) async => await _call<int>('groupLast', {'g': g}) ?? 0;
 
+  static Future<bool> groupResendName(String g) async =>
+      await _call<bool>('groupResendName', {'g': g}) ?? false;
+
+  static Future<bool> groupAdopt(String g, List<Object?> members, int last) async =>
+      await _call<bool>('groupAdopt', {'g': g, 'members': members, 'last': last}) ?? false;
+
   static Future<List<String>> groupNeedSessions(String g) async =>
       (await _call<List<Object?>>('groupNeedSessions', {'g': g}) ?? const []).whereType<String>().toList();
 

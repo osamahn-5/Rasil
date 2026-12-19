@@ -108,7 +108,11 @@ class GroupService with WidgetsBindingObserver {
 
   Future<GroupResult> add(String g, List<String> ids) async {
     final res = _result(await _ask({'t': 'gadd', 'g': g, 'ids': ids}));
-    if (res.ok) unawaited(_pull(g));
+    if (res.ok) {
+      unawaited(_pull(g));
+      // الجداد ما وصلهن اسم المجموعة (مشفّر، انبعت قبل ما ينضافوا): منرجّع نبعته
+      if (res.added.isNotEmpty && await ChatStore.groupResendName(g)) unawaited(Messenger.instance.pump());
+    }
     return res;
   }
 
@@ -273,6 +277,10 @@ class GroupService with WidgetsBindingObserver {
         return;
       case 'dup':
         return;
+      case 'unknown':
+        // مجموعة أنا فيها عالسيرفر بس مش عندي (رجعت ركّبت التطبيق): مرة وحدة منعملها
+        unawaited(_adopt(g));
+        return;
       case 'text':
         final mk = r?['media'];
         final id = r?['id'];
@@ -300,6 +308,19 @@ class GroupService with WidgetsBindingObserver {
     }
     Messenger.instance.notifyChanged();
     _ack(g, seq.toInt());
+  }
+
+  final Set<String> _adopting = {};
+
+  Future<void> _adopt(String g) async {
+    if (!_adopting.add(g)) return;
+    final r = await _ask({'t': 'ginfo', 'g': g}, key: 'info:$g');
+    if (r['ok'] == true) {
+      final last = (r['last'] as num?)?.toInt() ?? 0;
+      if (await ChatStore.groupAdopt(g, (r['members'] as List?) ?? const [], last)) {
+        Messenger.instance.notifyChanged();
+      }
+    }
   }
 
   /// «استلمت لهون» (مجمّعة: مرة كل ٣ ثواني بالكتير لكل مجموعة).

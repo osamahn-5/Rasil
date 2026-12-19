@@ -224,6 +224,52 @@ object Groups {
         }
     }
 
+    /**
+     * بعد ما ضفت أعضاء: منرجّع نبعت الاسم (مشفّر) لحتى يوصل للجداد. بلا سطر بالمحادثة،
+     * والقدام ما بيتغيّر عندهم شي (نفس الاسم).
+     */
+    fun resendName(ctx: Context, g: String): Boolean {
+        return synchronized(Chat) {
+            val d = Chat.db(ctx)
+            val grp = group(d, g) ?: return false
+            if (!grp.active || grp.meRole != ROLE_ADMIN) return false
+            val name = d.rawQuery("SELECT name FROM contacts WHERE peer = ?", arrayOf(g)).use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null
+            } ?: return false
+            Chat.queue(d, UUID.randomUUID().toString(), g, "gn", JSONObject().put("k", "gn").put("x", name).put("ts", System.currentTimeMillis()))
+            true
+        }
+    }
+
+    /**
+     * مجموعة أنا عضو فيها عالسيرفر بس مش عندي (رجعت ركّبت التطبيق): منعملها من جديد
+     * من قائمة السيرفر. الرسائل القديمة ما بتنفتح (مفاتيح جديدة)، والجديدة بتنفتح لما
+     * يوصلني مفتاح كل عضو (بطلبه لحالي).
+     */
+    fun adopt(ctx: Context, g: String, list: List<Map<String, Any?>>, last: Long): Boolean {
+        return synchronized(Chat) {
+            val d = Chat.db(ctx)
+            if (!isGroup(g) || group(d, g) != null) return false
+            val me = Chat.me(d)
+            val want = list.mapNotNull { m ->
+                val id = m["id"] as? String ?: return@mapNotNull null
+                if (!Chat.uuidRe.matches(id)) null else id to ((m["role"] as? Number)?.toInt() ?: 0)
+            }.take(MAX_MEMBERS)
+            if (want.none { it.first == me }) return false
+            Chat.tx(d) {
+                ensureGroup(d, g)
+                for ((p, r) in want) putMember(d, g, p, if (r == ROLE_ADMIN) ROLE_ADMIN else ROLE_MEMBER)
+                val mine = want.firstOrNull { it.first == me }?.second == ROLE_ADMIN
+                d.execSQL(
+                    "UPDATE groups SET active = 1, last = ?, me_role = ? WHERE gid = ?",
+                    arrayOf<Any>(last, if (mine) ROLE_ADMIN else ROLE_MEMBER, g),
+                )
+                sysLine(d, g, "رجعتَ إلى هذه المجموعة. الرسائل الأقدم من هذا الجهاز غير متاحة.", 0)
+            }
+            true
+        }
+    }
+
     /** معلومات المجموعة: الاسم، دوري، والأعضاء (المشرفين أول). */
     fun info(ctx: Context, g: String): Map<String, Any?>? {
         return synchronized(Chat) {
@@ -523,7 +569,8 @@ object Groups {
     /** مفتاح مرسل وصلني من عضو (gk). بعدها منفتح رسائله يلي كانت ناطرة. */
     internal fun onSenderKey(d: SQLiteDatabase, from: String, m: JSONObject, openPeer: String?): Map<String, Any?> {
         val g = m.optString("g")
-        if (!isGroup(g) || group(d, g) == null) return mapOf("kind" to "ignored", "peer" to from)
+        // حتى لو حدث «انضفت» لسا ما وصل (بيوصل من طريق تاني): منحفظ المفتاح، ما بيضر
+        if (!isGroup(g)) return mapOf("kind" to "ignored", "peer" to from)
         try {
             val skdm = SenderKeyDistributionMessage(Chat.b64d(m.optString("d")))
             GroupSessionBuilder(VaultStore(d)).process(Chat.addr(from), skdm)
@@ -637,7 +684,8 @@ object Groups {
                 val ids = sysObj?.optJSONArray("ids")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList()
                 if (sysObj == null || op !in setOf("create", "add") || me !in ids) {
                     d.setTransactionSuccessful()
-                    return mapOf("kind" to "ignored", "peer" to g)
+                    // مجموعة مش عندي (رجعت ركّبت التطبيق؟): فلاتر بتسأل السيرفر وبتعملها
+                    return mapOf("kind" to "unknown", "peer" to g)
                 }
                 ensureGroup(d, g)
             } else {
@@ -646,8 +694,15 @@ object Groups {
                     return mapOf("kind" to "dup", "peer" to g)
                 }
                 if (!pulled && grp.last > 0 && seq > grp.last + 1) {
-                    d.setTransactionSuccessful()
-                    return mapOf("kind" to "gap", "peer" to g, "last" to grp.last)
+                    // رسائلي أنا ما بترجعلي (السيرفر ما بيبعتلي رسالتي): إذا الناقص كله رسائلي، ما في فجوة
+                    val mine = d.rawQuery(
+                        "SELECT COUNT(*) FROM messages WHERE peer = ? AND dir = ${Chat.MINE} AND pos > ? AND pos < ?",
+                        arrayOf(g, grp.last.toString(), seq.toString()),
+                    ).use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
+                    if (mine < seq - grp.last - 1) {
+                        d.setTransactionSuccessful()
+                        return mapOf("kind" to "gap", "peer" to g, "last" to grp.last)
+                    }
                 }
             }
             d.execSQL("UPDATE groups SET last = MAX(last, ?) WHERE gid = ?", arrayOf<Any>(seq, g))
@@ -806,7 +861,8 @@ object Groups {
                 }
                 if (old != name) {
                     d.execSQL("UPDATE contacts SET name = ? WHERE peer = ?", arrayOf<Any>(name, g))
-                    sysLine(d, g, "${ph(from)} سمّى المجموعة «$name».", seq)
+                    // أول مرة بيوصلني الاسم (انضفت جديد): بلا سطر
+                    if (old != null && old != "مجموعة") sysLine(d, g, "${ph(from)} سمّى المجموعة «$name».", seq)
                 }
                 return mapOf("kind" to "sys", "peer" to g)
             }
@@ -828,7 +884,7 @@ object Groups {
                     arrayOf<Any>(if (by == me) ROLE_ADMIN else ROLE_MEMBER, g),
                 )
                 if (by != me && by != null) sysLine(d, g, "${ph(by)} أنشأ المجموعة وأضافك.", seq)
-                return mapOf("kind" to "joined", "peer" to g)
+                return mapOf("kind" to if (by == me) "sys" else "joined", "peer" to g)
             }
             "add" -> {
                 if (me in ids) {

@@ -525,6 +525,17 @@ class MainActivity : FlutterActivity() {
                                 call.argument<String>("name") ?: "",
                             )
                             "groupLast" -> Groups.lastSeq(ctx, call.argument<String>("g") ?: "")
+                            "groupResendName" -> Groups.resendName(ctx, call.argument<String>("g") ?: "")
+                            "groupAdopt" -> {
+                                val list = (call.argument<List<Any?>>("members") ?: emptyList())
+                                    .filterIsInstance<Map<String, Any?>>()
+                                Groups.adopt(
+                                    ctx,
+                                    call.argument<String>("g") ?: "",
+                                    list,
+                                    (call.argument<Any>("last") as? Number)?.toLong() ?: 0L,
+                                )
+                            }
                             "groupNeedSessions" -> Groups.needSessions(ctx, call.argument<String>("g") ?: "")
                             "groupStartSessions" -> {
                                 @Suppress("UNCHECKED_CAST")

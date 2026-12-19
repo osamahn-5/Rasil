@@ -295,4 +295,30 @@ describe('المجموعات', () => {
     sb.close();
     sb3.close();
   });
+
+  it('المطرود بيسحب حدث خروجه وبس، ولما ينضاف من جديد بيقرا من وقت رجوعه', async () => {
+    const [a, b] = await Promise.all([newAccount(), newAccount()]);
+    const [sa, sb] = await Promise.all([online(a), online(b)]);
+    await allow(sb, [a.id]);
+    const { g } = await createGroup(sa, [b.id]);
+    sb.close();
+    await sleep(50);
+    await op(sa, { t: 'gremove', g, id: b.id });
+    sa.send({ t: 'gsend', id: uuid(), g, body: body() });
+    await sa.wait((f) => f.t === 'sent');
+    let j = await (await call('/v1/groups/pull', { auth: b, body: { g, after: 1 } })).json();
+    expect(j.msgs.map((m) => m.sys?.op)).toEqual(['remove']);
+    const until = j.msgs[0].seq;
+    // أكّد: بينمسح
+    j = await (await call('/v1/groups/pull', { auth: b, body: { g, after: until } })).json();
+    expect(j.msgs).toEqual([]);
+    const r = await call('/v1/groups/pull', { auth: b, body: { g, after: until } });
+    expect(r.status).toBe(404);
+    // رجع انضاف
+    const add = await op(sa, { t: 'gadd', g, ids: [b.id] });
+    expect(add.added).toEqual([b.id]);
+    j = await (await call('/v1/groups/pull', { auth: b, body: { g, after: until } })).json();
+    expect(j.msgs.map((m) => m.sys?.op)).toEqual(['add']);
+    sa.close();
+  });
 });

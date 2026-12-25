@@ -270,6 +270,9 @@ object Groups {
         }
     }
 
+    private fun mutedGroup(d: SQLiteDatabase, g: String): Boolean =
+        d.rawQuery("SELECT muted FROM contacts WHERE peer = ?", arrayOf(g)).use { c -> c.moveToFirst() && c.getInt(0) == 1 }
+
     /** معلومات المجموعة: الاسم، دوري، والأعضاء (المشرفين أول). */
     fun info(ctx: Context, g: String): Map<String, Any?>? {
         return synchronized(Chat) {
@@ -793,7 +796,7 @@ object Groups {
             "t", "m" -> {
                 val text = m.optString("x").take(Chat.MAX_TEXT)
                 val media = if (m.optString("k") == "m") {
-                    Chat.parseMedia(m.optJSONObject("md"))?.also { it.remove("w") } ?: return mapOf("kind" to "ignored", "peer" to g)
+                    Chat.parseMedia(m.optJSONObject("md")) ?: return mapOf("kind" to "ignored", "peer" to g)
                 } else {
                     null
                 }
@@ -821,7 +824,10 @@ object Groups {
                 })
                 Chat.touch(d, g, pos, ts)
                 if (!open) d.execSQL("UPDATE contacts SET unread = unread + 1 WHERE peer = ?", arrayOf<Any>(g))
-                return mapOf("kind" to "text", "peer" to g, "id" to id, "media" to media?.optString("k"), "walkie" to false)
+                // لاسلكي المجموعات: بيشتغل لحاله بس إذا المرسل عضو، والمجموعة فعّالة ومش مكتومة
+                val walkie = media?.optBoolean("w") == true && from != Chat.me(d) &&
+                    isMember(d, g, from) && group(d, g)?.active == true && !mutedGroup(d, g)
+                return mapOf("kind" to "text", "peer" to g, "id" to id, "media" to media?.optString("k"), "walkie" to walkie)
             }
             "e" -> {
                 val target = m.optString("id")

@@ -284,7 +284,12 @@ class GroupService with WidgetsBindingObserver {
       case 'text':
         final mk = r?['media'];
         final id = r?['id'];
-        if ((mk == 'image' || mk == 'voice') && id is String) MediaService.instance.autoDownloadId(id);
+        if (id is String && r?['walkie'] == true && Messenger.instance.foreground) {
+          // لاسلكي بالمجموعة: بيشتغل لحاله والتطبيق مفتوح (بالدور إذا وصل أكتر من وحدة)
+          unawaited(MediaService.instance.walkieIncoming(id));
+        } else if ((mk == 'image' || mk == 'voice') && id is String) {
+          MediaService.instance.autoDownloadId(id);
+        }
       case 'joined':
         // انضفت: القائمة الكاملة للأعضاء
         unawaited(refreshInfo(g));

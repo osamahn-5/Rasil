@@ -296,6 +296,32 @@ describe('المجموعات', () => {
     sb3.close();
   });
 
+  it('إعادة التسجيل: الموبايل الجديد بيعرف إنه لازم يسحب مجموعاته، وبيرجع يوصله الجديد', async () => {
+    const [a, b] = await Promise.all([newAccount(), newAccount()]);
+    const [sa, sb] = await Promise.all([online(a), online(b)]);
+    await allow(sb, [a.id]);
+    const { g } = await createGroup(sa, [b.id]);
+    await sb.wait((f) => f.t === 'gmsg' && f.sys);
+    sb.close(); // b حذف التطبيق
+    await sleep(100);
+    const lost = uuid();
+    sa.send({ t: 'gsend', g, id: lost, body: body() });
+    await sa.wait((f) => f.t === 'sent' && f.id === lost);
+    await sleep(100);
+    const b2 = await newAccount(b.phone); // ركّبه من جديد بنفس الرقم
+    expect(b2.id).toBe(b.id);
+    const s2 = await connect(b2);
+    const ready = await s2.wait((f) => f.t === 'ready');
+    expect(ready.gp).toEqual([g]);
+    s2.send({ t: 'gpull', g, after: 0 });
+    expect((await s2.wait((f) => f.t === 'gmsgs')).ok).toBe(true);
+    const id = uuid();
+    sa.send({ t: 'gsend', g, id, body: body() });
+    expect((await s2.wait((f) => f.t === 'gmsg' && f.id === id)).g).toBe(g);
+    sa.close();
+    s2.close();
+  });
+
   it('المطرود بيسحب حدث خروجه وبس، ولما ينضاف من جديد بيقرا من وقت رجوعه', async () => {
     const [a, b] = await Promise.all([newAccount(), newAccount()]);
     const [sa, sb] = await Promise.all([online(a), online(b)]);

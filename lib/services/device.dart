@@ -62,9 +62,10 @@ void listenDeviceEvents({required void Function() onNetUp}) {
 
 /// الدفعة ٥: قفل الموبايل (بصمة أو رمز) قبل المحادثات المخفية.
 /// بيرجّع ok / none (الموبايل بلا قفل) / fail.
-Future<String> deviceAuth() async {
+/// [title] عنوان نافذة القفل (الافتراضي «المحادثات المخفية»).
+Future<String> deviceAuth({String? title}) async {
   try {
-    final r = await _channel.invokeMethod<Object>('deviceAuth');
+    final r = await _channel.invokeMethod<Object>('deviceAuth', {'title': title});
     if (r == true) return 'ok';
     if (r == 'none') return 'none';
     return 'fail';

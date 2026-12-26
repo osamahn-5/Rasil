@@ -21,6 +21,47 @@ class MainActivity : FlutterActivity() {
     // التشفير بيشتغل بخيط لحالو، لحتى الواجهة ما تعلّق
     private val worker = Executors.newSingleThreadExecutor()
 
+    // الدفعة ٨: النسخة الاحتياطية بخيط لحالها (ممكن تطول)، فالرسائل بتضل ماشية
+    private val backupWorker = Executors.newSingleThreadExecutor()
+    private var backupPick: MethodChannel.Result? = null
+    private var backupMedia = true
+
+    private fun runBackup(result: MethodChannel.Result, block: () -> Any?) {
+        // الشاشة بتضل مضوّية لحتى أندرويد ما يوقّف التطبيق بالنص
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        backupWorker.execute {
+            var out: Any? = null
+            var err: String? = null
+            try {
+                out = block()
+            } catch (e: Backup.Fail) {
+                err = e.code
+            } catch (e: Throwable) {
+                err = if (filesDir.usableSpace < 32L * 1024 * 1024) "no_space" else "failed"
+            }
+            runOnUiThread {
+                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                if (err != null) result.error("backup", err, null) else result.success(out)
+            }
+        }
+    }
+
+    /** المستخدم بيختار وين ينحفظ الملف (91)، أو أي ملف نسترجع منه (92). */
+    private fun pickBackup(intent: Intent, request: Int, result: MethodChannel.Result) {
+        if (backupPick != null) {
+            result.error("backup", "busy", null)
+            return
+        }
+        backupPick = result
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent.addCategory(Intent.CATEGORY_OPENABLE), request)
+        } catch (_: Exception) {
+            backupPick = null
+            result.error("backup", "no_app", null)
+        }
+    }
+
     // الدفعة ٢: اختيار صورة/فيديو أو تصوير (ناطرين جواب تطبيق تاني)
     private var pickResult: MethodChannel.Result? = null
     private var pickKind: String = "image"
@@ -89,6 +130,19 @@ class MainActivity : FlutterActivity() {
             r?.success(resultCode == RESULT_OK)
             return
         }
+        if (requestCode == 91 || requestCode == 92) {
+            val r = backupPick ?: return
+            backupPick = null
+            val file = if (resultCode == RESULT_OK) data?.data else null
+            if (file == null) {
+                r.success(null) // ألغى
+                return
+            }
+            val app = applicationContext
+            val withMedia = backupMedia
+            runBackup(r) { if (requestCode == 91) Backup.create(app, file, withMedia) else Backup.pick(app, file) }
+            return
+        }
         if (requestCode != 80 && requestCode != 81) return
         val uri: Uri? = if (requestCode == 81) {
             cameraFile?.takeIf { resultCode == RESULT_OK && it.exists() && it.length() > 0 }?.let { Uri.fromFile(it) }
@@ -133,7 +187,7 @@ class MainActivity : FlutterActivity() {
     // الدفعة ٥: قفل الموبايل (بصمة/رمز) قبل فتح المحادثات المخفية
     private var authResult: MethodChannel.Result? = null
 
-    private fun deviceAuth(result: MethodChannel.Result) {
+    private fun deviceAuth(title: String, result: MethodChannel.Result) {
         val km = getSystemService(KEYGUARD_SERVICE) as? android.app.KeyguardManager
         if (km == null || !km.isDeviceSecure) {
             result.success("none") // الموبايل ما عليه قفل
@@ -144,7 +198,7 @@ class MainActivity : FlutterActivity() {
             return
         }
         @Suppress("DEPRECATION")
-        val i = km.createConfirmDeviceCredentialIntent("المحادثات المخفية", "أكّد أنك صاحب الجهاز")
+        val i = km.createConfirmDeviceCredentialIntent(title, "أكّد أنك صاحب الجهاز")
         if (i == null) {
             result.success("none")
             return
@@ -405,7 +459,7 @@ class MainActivity : FlutterActivity() {
                                 // ملفات الوسائط (مشفّرة، بس ما عاد إلها لزوم) والمؤقتة، والإشعارات
                                 try {
                                     File(ctx.filesDir, "media").deleteRecursively()
-                                    for (n in listOf("prep", "play", "dl")) File(ctx.cacheDir, n).deleteRecursively()
+                                    for (n in listOf("prep", "play", "dl", "backup")) File(ctx.cacheDir, n).deleteRecursively()
                                 } catch (_: Exception) {
                                 }
                                 Push.clearAll(ctx)
@@ -420,6 +474,61 @@ class MainActivity : FlutterActivity() {
                     } catch (e: Throwable) {
                         runOnUiThread { result.error("vault", e.javaClass.simpleName, null) }
                     }
+                }
+            }
+
+        // الدفعة ٨: النسخة الاحتياطية المشفّرة (Backup.kt). بلا أي طلب للسيرفر.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.rasil/backup")
+            .setMethodCallHandler { call, result ->
+                val ctx = applicationContext
+                when (call.method) {
+                    "progress" -> result.success(Backup.progress())
+                    "create" -> {
+                        backupMedia = call.argument<Boolean>("media") ?: true
+                        val day = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+                        pickBackup(
+                            Intent(Intent.ACTION_CREATE_DOCUMENT)
+                                .setType("application/octet-stream")
+                                .putExtra(Intent.EXTRA_TITLE, "Rasil-$day.rasilbackup"),
+                            91, result,
+                        )
+                    }
+                    "pick" -> pickBackup(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*"), 92, result)
+                    "restore" -> {
+                        val code = call.argument<String>("code") ?: ""
+                        runBackup(result) { Backup.restore(ctx, code) }
+                    }
+                    "copyCode" -> {
+                        // حسّاس: أندرويد ١٣+ ما بيعرضه بمعاينة الحافظة
+                        val clip = android.content.ClipData.newPlainText("رَسيل", call.argument<String>("text") ?: "")
+                        if (Build.VERSION.SDK_INT >= 33) {
+                            clip.description.extras = android.os.PersistableBundle().apply {
+                                putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
+                            }
+                        }
+                        (getSystemService(CLIPBOARD_SERVICE) as? android.content.ClipboardManager)?.setPrimaryClip(clip)
+                        result.success(true)
+                    }
+                    "info", "code", "confirmCode", "drop" -> worker.execute {
+                        try {
+                            val out: Any? = when (call.method) {
+                                "info" -> Backup.info(ctx)
+                                "code" -> Backup.code(ctx)
+                                "confirmCode" -> {
+                                    Backup.confirmCode(ctx)
+                                    true
+                                }
+                                else -> {
+                                    Backup.drop(ctx)
+                                    true
+                                }
+                            }
+                            runOnUiThread { result.success(out) }
+                        } catch (_: Throwable) {
+                            runOnUiThread { result.error("backup", "failed", null) }
+                        }
+                    }
+                    else -> result.notImplemented()
                 }
             }
 
@@ -535,6 +644,11 @@ class MainActivity : FlutterActivity() {
                                     list,
                                     (call.argument<Any>("last") as? Number)?.toLong() ?: 0L,
                                 )
+                            }
+                            "groupOrphans" -> Groups.orphans(ctx)
+                            "groupRestoreLeft" -> {
+                                Groups.restoreLeft(ctx, call.argument<String>("g") ?: "")
+                                true
                             }
                             "groupNeedSessions" -> Groups.needSessions(ctx, call.argument<String>("g") ?: "")
                             "groupStartSessions" -> {
@@ -957,7 +1071,7 @@ class MainActivity : FlutterActivity() {
                         Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: ""
                     )
                     "filesDir" -> result.success(filesDir.absolutePath)
-                    "deviceAuth" -> deviceAuth(result)
+                    "deviceAuth" -> deviceAuth(call.argument<String>("title") ?: "المحادثات المخفية", result)
                     "openUrl" -> {
                         val url = call.argument<String>("url") ?: ""
                         if (!url.startsWith("https://t.me/")) {
@@ -1061,6 +1175,7 @@ class MainActivity : FlutterActivity() {
         netCallback = null
         deviceChannel = null
         worker.shutdown()
+        backupWorker.shutdown()
         super.onDestroy()
     }
 }

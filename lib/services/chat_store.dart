@@ -108,7 +108,8 @@ class ChatMsg {
 enum MediaKind { image, video, voice, file }
 
 /// حالة ملف الوسائط.
-enum MediaState { remote, sending, ready, failed }
+/// gone = رجعت من نسخة احتياطية بلا وسائط (الدفعة ٨): الملف مش عندي ولا عالسيرفر.
+enum MediaState { remote, sending, ready, failed, gone }
 
 /// وصف ملف وسائط (بدون المفتاح: المفتاح ما بيطلع من الخزنة).
 class MediaInfo {
@@ -154,6 +155,7 @@ class MediaInfo {
         1 => MediaState.sending,
         2 => MediaState.ready,
         -1 => MediaState.failed,
+        -2 => MediaState.gone,
         _ => MediaState.remote,
       },
     );
@@ -537,6 +539,13 @@ class ChatStore {
 
   static Future<bool> groupResendName(String g) async =>
       await _call<bool>('groupResendName', {'g': g}) ?? false;
+
+  /// محادثات مجموعات رجعت من نسخة احتياطية ولسا ما سألنا السيرفر عنها.
+  static Future<List<String>> groupOrphans() async =>
+      (await _call<List<Object?>>('groupOrphans') ?? const []).whereType<String>().toList();
+
+  /// مجموعة من النسخة ما عدت عضو فيها: للقراءة بس.
+  static Future<void> groupRestoreLeft(String g) => _call<bool>('groupRestoreLeft', {'g': g});
 
   static Future<bool> groupAdopt(String g, List<Object?> members, int last) async =>
       await _call<bool>('groupAdopt', {'g': g, 'members': members, 'last': last}) ?? false;

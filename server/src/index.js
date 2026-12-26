@@ -7,7 +7,7 @@
 // المرحلة ١.٦ب: جلب المفاتيح برقم الحساب كمان (لإصلاح جلسة خربانة).
 // المرحلة ١.٧ب (0.6.1): الإرسال من الخلفية (علامة «وصلت» فور الاستلام).
 // المرحلة ١.٧: الإشعارات («تنبيه فاضي» عبر FCM بـ push.js) وسحب الرسائل (inbox.js).
-// الدفعة ٦ (0.12.0): المجموعات لحد ٢٥٦ (group.js) والمكالمات الجماعية.
+// الدفعة ٦ (0.12.1): المجموعات لحد ٢٥٦ (group.js) والمكالمات الجماعية.
 // قاعدة: ما منسجّل عناوين IP ولا محتوى ولا مين حكى مع مين.
 
 export { Mailbox } from './mailbox.js';
@@ -24,7 +24,7 @@ import { keysBundle, keysStatus, keysUpload } from './keys.js';
 import { openSocket } from './socket.js';
 import { cleanup, ipAllowed, registerStart, registerVerify, setupWebhook, telegramWebhook } from './register.js';
 
-const VERSION = '0.12.0';
+const VERSION = '0.12.1';
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {

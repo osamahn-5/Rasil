@@ -44,7 +44,7 @@
 //   سيرفر ← موبايل:  {t:'unsent', id, removed}
 //                    {t:'ready', pending, app?:{min, latest, url}}   نسخة التطبيق المطلوبة/الأحدث
 
-// الدفعة ٦ (السيرفر 0.12.0): المجموعات. كل مجموعة إلها صندوق (GroupBox بـ group.js)،
+// الدفعة ٦ (السيرفر 0.12.1): المجموعات. كل مجموعة إلها صندوق (GroupBox بـ group.js)،
 // وصندوقي بيمرّر طلباتي إلو، وبيوصّلني رسائلها:
 //   موبايل ← سيرفر:  {t:'gcreate', rid, ids}            مجموعة جديدة (أنا مشرف)
 //                    {t:'gsend', id, g, body}            رسالة مشفّرة (Sender Keys) ← {t:'sent'|'error', id}
@@ -1102,7 +1102,9 @@ export class Mailbox extends DurableObject {
     this.sql.exec('DELETE FROM messages');
     this.sql.exec('DELETE FROM peers');
     this.sql.exec('DELETE FROM subs');
-    this.sql.exec('DELETE FROM gpend');
+    // إعادة تسجيل: المجموعات يلي فيها جديد بتضل معلّمة. السيرفر وقّف يبعتله لحتى يسحب (wake = 1)،
+    // فبلا هالعلامة الموبايل الجديد ما بيعرف إنه لازم يسحب، وبيضل ما يوصله شي من المجموعة.
+    if (kind !== 'reregister') this.sql.exec('DELETE FROM gpend');
     for (const k of ['push_token', 'push_at', 'ring', 'seen_policy', 'auth']) this.#delMeta(k);
     if (kind !== 'reregister') this.#delMeta('active');
     this.typingAt.clear();

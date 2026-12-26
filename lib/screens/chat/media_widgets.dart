@@ -57,6 +57,8 @@ class _Visual extends StatelessWidget {
         } else {
           showRasilSnack(context, 'لم يعد هذا الملف متوفراً.');
         }
+      case MediaState.gone:
+        showRasilSnack(context, 'هذا الملف غير موجود في النسخة الاحتياطية.');
       case MediaState.sending:
         break;
     }
@@ -133,6 +135,7 @@ class _Badge extends StatelessWidget {
           MediaState.ready => Icons.play_arrow_rounded,
           MediaState.remote => Icons.download_rounded,
           MediaState.failed => mine ? Icons.refresh_rounded : Icons.error_outline_rounded,
+          MediaState.gone => Icons.error_outline_rounded,
           MediaState.sending => Icons.upload_rounded,
         },
         color: Colors.white,
@@ -211,6 +214,7 @@ class _Voice extends StatelessWidget {
               MediaState.ready => mineNow && v.playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
               MediaState.remote => Icons.download_rounded,
               MediaState.failed => m.mine ? Icons.refresh_rounded : Icons.error_outline_rounded,
+              MediaState.gone => Icons.error_outline_rounded,
               MediaState.sending => Icons.upload_rounded,
             },
             color: fg,
@@ -235,6 +239,8 @@ class _Voice extends StatelessWidget {
                       } else {
                         showRasilSnack(context, 'لم يعد هذا الملف متوفراً.');
                       }
+                    case MediaState.gone:
+                      showRasilSnack(context, 'هذا الملف غير موجود في النسخة الاحتياطية.');
                     case MediaState.sending:
                       break;
                   }
@@ -317,6 +323,8 @@ class FileTile extends StatelessWidget {
         } else {
           showRasilSnack(context, 'لم يعد هذا الملف متوفراً.');
         }
+      case MediaState.gone:
+        showRasilSnack(context, 'هذا الملف غير موجود في النسخة الاحتياطية.');
       case MediaState.sending:
         break;
     }
@@ -340,6 +348,7 @@ class FileTile extends StatelessWidget {
         switch (md.state) {
           MediaState.remote => Icons.download_rounded,
           MediaState.failed => m.mine ? Icons.refresh_rounded : Icons.error_outline_rounded,
+          MediaState.gone => Icons.error_outline_rounded,
           _ => iconFor(ext),
         },
         color: fg,
@@ -350,6 +359,7 @@ class FileTile extends StatelessWidget {
       MediaState.remote => 'اضغط للتنزيل',
       MediaState.sending => 'جارٍ الرفع…',
       MediaState.failed => m.mine ? 'فشل الرفع، اضغط لإعادة المحاولة' : 'غير متوفر',
+      MediaState.gone => 'غير متوفر',
       MediaState.ready => 'اضغط للفتح',
     };
     return InkWell(

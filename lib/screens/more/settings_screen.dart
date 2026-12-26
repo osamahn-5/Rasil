@@ -12,6 +12,7 @@ import '../../theme/rasil_widgets.dart';
 import '../../widgets/common.dart';
 import '../auth/splash_screen.dart';
 import 'about_screen.dart';
+import 'backup_screen.dart';
 import 'crypto_check_screen.dart';
 import 'hidden_chats_screen.dart';
 
@@ -256,7 +257,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         backgroundColor: RasilPalette.creamTop,
         title: Text('تسجيل الخروج', style: Theme.of(ctx).textTheme.titleLarge),
         content: Text(
-          'ستُحذف جميع رسائلك ومفاتيح التشفير والوسائط من هذا الجهاز، ولا يمكن استرجاعها. '
+          'ستُحذف جميع رسائلك ومفاتيح التشفير والوسائط من هذا الجهاز، ولا يمكن استرجاعها '
+          'إلا من نسخة احتياطية أنشأتها قبل الخروج. '
           'ستحتاج إلى التسجيل من جديد لاستخدام رَسيل.',
           style: Theme.of(ctx).textTheme.bodyLarge,
         ),
@@ -391,6 +393,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   subtitle: 'تُفتح ببصمتك أو رمز قفل الجهاز',
                   chevron: true,
                   onTap: () => openHiddenChats(context),
+                ),
+                SettingRow(
+                  icon: Icons.settings_backup_restore_rounded,
+                  title: 'النسخة الاحتياطية',
+                  subtitle: 'احفظ محادثاتك في ملف مشفّر، واستعدها على أي هاتف',
+                  chevron: true,
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(builder: (_) => const BackupScreen()),
+                  ),
                 ),
                 SettingRow(
                   icon: Icons.block_rounded,

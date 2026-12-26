@@ -4,6 +4,7 @@ import '../../data/session.dart';
 import '../../services/register_api.dart';
 import '../../theme/rasil_palette.dart';
 import '../../theme/rasil_widgets.dart';
+import '../more/backup_screen.dart';
 import 'auth_layout.dart';
 import 'register_screen.dart';
 
@@ -24,7 +25,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
     super.dispose();
   }
 
-  Future<void> _done() async {
+  /// [restore]: بعد ما ينعمل الحساب منفتح شاشة استعادة النسخة الاحتياطية.
+  Future<void> _done({bool restore = false}) async {
     final n = _name.text.trim();
     if (n.isEmpty) {
       showRasilSnack(context, 'اكتب اسمك أولاً');
@@ -45,7 +47,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
       // ٣) منحفظ رقم الحساب والاسم بالخزنة المشفّرة
       await AppSession.finish(id, n);
       if (!mounted) return;
+      final nav = Navigator.of(context);
       goHome(context);
+      if (restore) nav.push(MaterialPageRoute<void>(builder: (_) => const RestoreScreen()));
     } on RegisterError catch (e) {
       if (!mounted) return;
       showRasilSnack(context, e.message);
@@ -94,6 +98,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
         RasilButton(
           label: _busy ? 'جارٍ إنشاء حسابك…' : 'ابدأ',
           onPressed: _busy ? null : _done,
+        ),
+        const SizedBox(height: 10),
+        RasilButton(
+          label: 'ابدأ واستعد نسخة احتياطية',
+          kind: RasilButtonKind.ghost,
+          height: 48,
+          onPressed: _busy ? null : () => _done(restore: true),
         ),
         const LockNote('رسائلك مشفّرة ولا يراها أحد غيرك.'),
       ],

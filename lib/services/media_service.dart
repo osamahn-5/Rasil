@@ -113,12 +113,18 @@ class MediaService {
   }
 
   /// بيرجّع ok / permission / failed.
-  Future<String> recordStart() async => await _call<String>('recordStart') ?? 'failed';
+  Future<String> recordStart() async {
+    final r = await _call<String>('recordStart') ?? 'failed';
+    _talking = r == 'ok';
+    return r;
+  }
 
   Future<double> recordLevel() async => await _call<double>('recordLevel') ?? 0;
 
   Future<PreparedMedia?> recordStop({bool cancel = false}) async {
     final m = await _call<Map<Object?, Object?>>('recordStop', {'cancel': cancel});
+    _talking = false;
+    unawaited(_walkieNext());
     return m == null ? null : PreparedMedia(m);
   }
 
@@ -559,32 +565,77 @@ class MediaService {
     }
     final ok = await _call<bool>('playVoice', {'id': id}) ?? false;
     if (!ok) return;
+    _walkiePeer = null; // المستخدم شغّلها بإيده: رسالة صوتية عادية
+    _startPolling();
+    await _pollVoice();
+  }
+
+  void _startPolling() {
     _voiceTimer?.cancel();
     _voiceTimer = Timer.periodic(const Duration(milliseconds: 250), (_) => _pollVoice());
-    await _pollVoice();
   }
 
   // ───────────── الدفعة ٥: اللاسلكي ─────────────
 
-  final List<String> _walkieQueue = [];
+  final List<({String id, String peer})> _walkieQueue = [];
+
+  /// محادثة اللاسلكي يلي عم يشتغل هلأ لحاله (null = ما في، أو رسالة صوتية عادية).
+  String? _walkiePeer;
+  bool _walkieStarting = false;
+
+  /// عم سجّل: الواصل بيستنّى (لحتى ما يدخل صوته بتسجيلي، متل اللاسلكي الحقيقي).
+  bool _talking = false;
+
+  bool _isOpen(String peer) => Messenger.instance.openPeer == peer;
 
   /// وصلت رسالة لاسلكي والتطبيق مفتوح: منزّلها ومنشغّلها لحالها، بالدور
-  /// (إذا في وحدة عم تشتغل، بتستنّى لتخلص).
-  Future<void> walkieIncoming(String id) async {
+  /// (إذا في وحدة عم تشتغل، بتستنّى لتخلص). [peer] المحادثة: الشخص أو المجموعة.
+  /// محادثتها مفتوحة: صوت صافي. غير هيك: صوت راديو مع خشّة (RadioFx.kt).
+  Future<void> walkieIncoming(String id, String peer) async {
     for (var i = 0; i < 200 && _busy.contains(id); i++) {
       await Future<void>.delayed(const Duration(milliseconds: 300));
     }
     await download(id);
-    _walkieQueue.add(id);
+    _walkieQueue.add((id: id, peer: peer));
     await _walkieNext();
   }
 
   Future<void> _walkieNext() async {
-    if (voice.value.id != null || _walkieQueue.isEmpty) return;
-    final id = _walkieQueue.removeAt(0);
-    await toggleVoice(id);
-    // ما اشتغلت (ما نزلت مثلاً): منكمّل بالجاية
-    if (voice.value.id == null) await _walkieNext();
+    while (!_walkieStarting && !_talking && voice.value.id == null && _walkieQueue.isNotEmpty) {
+      _walkieStarting = true;
+      final w = _walkieQueue.removeAt(0);
+      try {
+        _walkiePeer = w.peer;
+        final clear = _isOpen(w.peer);
+        final ok = await _call<bool>('playVoice', {'id': w.id, 'walkie': true, 'clear': clear}) ?? false;
+        if (!ok) {
+          _walkiePeer = null; // ما اشتغلت (ما نزلت مثلاً): منكمّل بالجاية
+          continue;
+        }
+        // انفتحت أو تسكّرت المحادثة بين ما بلّش
+        if (_isOpen(w.peer) != clear) await walkieFocus();
+        _startPolling();
+        voice.value = VoiceState(id: w.id, playing: true);
+      } finally {
+        _walkieStarting = false;
+      }
+      await _pollVoice();
+    }
+  }
+
+  /// المحادثة المفتوحة تغيّرت: اللاسلكي الشغّال بيصفى أو بيرجع راديو (تدريجي، محلي بالكامل).
+  Future<void> walkieFocus() async {
+    final p = _walkiePeer;
+    if (p != null) await _call<bool>('walkieClear', {'clear': _isOpen(p)});
+  }
+
+  /// طلعنا من محادثة: الرسالة الصوتية العادية بتوقف، واللاسلكي بيكمّل.
+  Future<void> leaveChat() async {
+    if (_walkiePeer != null) {
+      await walkieFocus();
+    } else {
+      await stopVoice();
+    }
   }
 
   Future<void> seekVoice(Duration to) async {
@@ -595,7 +646,9 @@ class MediaService {
   Future<void> stopVoice() async {
     await _call<bool>('stop');
     _voiceTimer?.cancel();
+    _walkiePeer = null;
     voice.value = const VoiceState();
+    unawaited(_walkieNext());
   }
 
   Future<void> _pollVoice() async {
@@ -603,6 +656,7 @@ class MediaService {
     final id = m?['id'] as String?;
     if (id == null) {
       _voiceTimer?.cancel();
+      if (!_walkieStarting) _walkiePeer = null;
       voice.value = const VoiceState();
       // خلصت: إذا في رسائل لاسلكي ناطرة، منشغّل الجاية
       unawaited(_walkieNext());

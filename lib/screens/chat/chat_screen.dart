@@ -83,6 +83,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     _input.addListener(_onInput);
     WidgetsBinding.instance.addObserver(this);
     Messenger.instance.openPeer = widget.peer;
+    // لاسلكي منه عم يشتغل هلأ: بيصفى الصوت
+    MediaService.instance.walkieFocus();
     Messenger.instance.revision.addListener(_load);
     _touchSeen = Messenger.instance.touchSeq;
     MediaService.instance.progress.addListener(_onProgress);
@@ -109,10 +111,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     _scroll.dispose();
     _recTimer?.cancel();
     if (_recording) MediaService.instance.recordStop(cancel: true);
-    MediaService.instance.stopVoice();
     WidgetsBinding.instance.removeObserver(this);
     Messenger.instance.revision.removeListener(_load);
     if (Messenger.instance.openPeer == widget.peer) Messenger.instance.openPeer = null;
+    // رسالة صوتية: بتوقف. لاسلكي حي: بيكمّل بصوت الراديو
+    MediaService.instance.leaveChat();
     _input.dispose();
     _focus.dispose();
     super.dispose();

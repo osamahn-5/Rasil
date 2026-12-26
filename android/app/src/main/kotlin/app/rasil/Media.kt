@@ -436,6 +436,41 @@ object Media {
     private var playingId: String? = null
     private var playFile: File? = null
 
+    // لاسلكي وصل هلأ: مشغّل لحاله فيه مؤثرات (WalkiePlayer). وحدة من التنتين بس بتكون شغّالة.
+    private var walkie: WalkiePlayer? = null
+
+    @Synchronized
+    fun playWalkie(ctx: Context, id: String, file: File, clear: Boolean): Boolean {
+        stop()
+        lateinit var w: WalkiePlayer
+        w = WalkiePlayer(file, clear) { ok -> walkieEnded(ctx, w, id, file, ok) }
+        walkie = w
+        playingId = id
+        playFile = file
+        w.start()
+        return true
+    }
+
+    @Synchronized
+    private fun walkieEnded(ctx: Context, w: WalkiePlayer, id: String, file: File, ok: Boolean) {
+        if (walkie !== w) return // بلّش غيره
+        if (ok) {
+            stop()
+        } else {
+            // المؤثرات ما اشتغلت على هالموبايل: الصوت العادي أحسن من ولا شي
+            walkie = null
+            playFile = null
+            play(ctx, id, file, 0)
+        }
+    }
+
+    /** فتح/سكّر محادثة المرسل والصوت شغّال. */
+    @Synchronized
+    fun walkieClear(clear: Boolean) {
+        walkie?.clear = clear
+    }
+
+    @Synchronized
     fun play(ctx: Context, id: String, file: File, from: Int): Boolean {
         stop()
         val p = MediaPlayer()
@@ -456,28 +491,37 @@ object Media {
         }
     }
 
+    @Synchronized
     fun pause() {
+        walkie?.pause()
         try {
             player?.pause()
         } catch (_: Exception) {
         }
     }
 
+    @Synchronized
     fun resume() {
+        walkie?.resume()
         try {
             player?.start()
         } catch (_: Exception) {
         }
     }
 
+    @Synchronized
     fun seek(ms: Int) {
+        if (walkie != null) return // لاسلكي حي: ما فيه تقديم (بعد ما يخلص بيصير رسالة عادية)
         try {
             player?.seekTo(ms)
         } catch (_: Exception) {
         }
     }
 
+    @Synchronized
     fun stop() {
+        walkie?.stop()
+        walkie = null
         val p = player
         player = null
         playingId = null
@@ -572,7 +616,11 @@ object Media {
         }
     }
 
+    @Synchronized
     fun playState(): Map<String, Any?> {
+        walkie?.let {
+            return mapOf("id" to playingId, "pos" to it.positionMs, "dur" to it.durationMs, "playing" to it.playing)
+        }
         val p = player ?: return mapOf("id" to null)
         return try {
             mapOf("id" to playingId, "pos" to p.currentPosition, "dur" to p.duration, "playing" to p.isPlaying)

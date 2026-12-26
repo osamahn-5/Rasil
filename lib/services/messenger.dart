@@ -659,7 +659,7 @@ class Messenger with WidgetsBindingObserver {
         final mk = r?['media'];
         if (r?['walkie'] == true && _foreground) {
           // الدفعة ٥: لاسلكي من جهة اتصال: بيشتغل لحاله والتطبيق مفتوح
-          unawaited(MediaService.instance.walkieIncoming(id));
+          unawaited(MediaService.instance.walkieIncoming(id, from));
         } else if (mk == 'image' || mk == 'voice') {
           MediaService.instance.autoDownloadId(id);
         }

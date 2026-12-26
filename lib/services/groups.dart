@@ -287,7 +287,7 @@ class GroupService with WidgetsBindingObserver {
         final id = r?['id'];
         if (id is String && r?['walkie'] == true && Messenger.instance.foreground) {
           // لاسلكي بالمجموعة: بيشتغل لحاله والتطبيق مفتوح (بالدور إذا وصل أكتر من وحدة)
-          unawaited(MediaService.instance.walkieIncoming(id));
+          unawaited(MediaService.instance.walkieIncoming(id, g));
         } else if ((mk == 'image' || mk == 'voice') && id is String) {
           MediaService.instance.autoDownloadId(id);
         }

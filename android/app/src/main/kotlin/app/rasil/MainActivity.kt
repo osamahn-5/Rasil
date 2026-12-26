@@ -847,6 +847,7 @@ class MainActivity : FlutterActivity() {
                     "resume" -> { Media.resume(); result.success(true) }
                     "seek" -> { Media.seek(call.argument<Int>("ms") ?: 0); result.success(true) }
                     "stop" -> { Media.stop(); result.success(true) }
+                    "walkieClear" -> { Media.walkieClear(call.argument<Boolean>("clear") ?: true); result.success(true) }
                     "playState" -> result.success(Media.playState())
                     "tempDir" -> result.success(File(cacheDir, "dl").apply { mkdirs() }.absolutePath)
                     // إعدادات الوسائط: جودة الإرسال والتنزيل التلقائي
@@ -990,7 +991,12 @@ class MainActivity : FlutterActivity() {
                                 }
                                 "playVoice" -> {
                                     val f = Chat.mediaPlainFile(ctx, id, "m4a")
-                                    f != null && Media.play(ctx, id, f, call.argument<Int>("from") ?: 0)
+                                    when {
+                                        f == null -> false
+                                        call.argument<Boolean>("walkie") == true ->
+                                            Media.playWalkie(ctx, id, f, call.argument<Boolean>("clear") ?: true)
+                                        else -> Media.play(ctx, id, f, call.argument<Int>("from") ?: 0)
+                                    }
                                 }
                                 // الدفعة ٤: ملف/مستند ← نسخة مفكوكة باسمه ← أي تطبيق بيفتح هالنوع
                                 "openFile" -> {

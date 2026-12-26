@@ -62,7 +62,7 @@
   // الموبايل بيعرضها بعد الاتصال: «يتوفر إصدار أحدث» أو «يجب التحديث».
   "vars": {
     "APP_MIN_BUILD": "0",
-    "APP_LATEST_BUILD": "11",
+    "APP_LATEST_BUILD": "13",
     "APP_URL": "https://github.com/osamahn-5/Rasil/releases"
   },
 

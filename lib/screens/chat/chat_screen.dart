@@ -718,10 +718,24 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   icon: const Icon(Icons.call_outlined, color: RasilPalette.navy),
                 ),
                 if (_isGroup)
-                  IconButton(
-                    tooltip: 'معلومات المجموعة',
-                    onPressed: _openInfo,
-                    icon: const Icon(Icons.info_outline_rounded, color: RasilPalette.navy),
+                  PopupMenuButton<String>(
+                    tooltip: 'المزيد',
+                    icon: const Icon(Icons.more_vert_rounded, color: RasilPalette.navy),
+                    onSelected: (v) {
+                      if (v == 'walkie') {
+                        _toggleWalkie();
+                      } else {
+                        _openInfo();
+                      }
+                    },
+                    itemBuilder: (_) => [
+                      const PopupMenuItem(value: 'info', child: Text('معلومات المجموعة')),
+                      if (_group?.active ?? false)
+                        PopupMenuItem(
+                          value: 'walkie',
+                          child: Text(_walkie ? 'إيقاف وضع اللاسلكي' : 'وضع اللاسلكي'),
+                        ),
+                    ],
                   )
                 else if (_contact != null)
                   PopupMenuButton<String>(
@@ -731,11 +745,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       if (v == 'timer') {
                         chooseDisappearing(context, _contact!);
                       } else if (v == 'walkie') {
-                        setState(() => _walkie = !_walkie);
-                        if (_walkie) {
-                          showRasilSnack(context,
-                              'وضع اللاسلكي: اضغط مطولاً على الزر وتكلّم. يُشغَّل صوتك فوراً لدى الطرف الآخر إذا كان رَسيل مفتوحاً لديه.');
-                        }
+                        _toggleWalkie();
                       } else {
                         _block(v == 'block');
                       }
@@ -931,6 +941,17 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         ),
       ),
     );
+  }
+
+  void _toggleWalkie() {
+    setState(() => _walkie = !_walkie);
+    if (_walkie) {
+      showRasilSnack(
+          context,
+          _isGroup
+              ? 'وضع اللاسلكي: اضغط مطولاً على الزر وتكلّم. يُشغَّل صوتك فوراً لدى أعضاء المجموعة الذين يفتحون رَسيل.'
+              : 'وضع اللاسلكي: اضغط مطولاً على الزر وتكلّم. يُشغَّل صوتك فوراً لدى الطرف الآخر إذا كان رَسيل مفتوحاً لديه.');
+    }
   }
 
   /// الدفعة ٥: زر اللاسلكي الكبير. اضغط مطولاً واحكي، شيل إصبعك ليتبعت، اسحب لجنب لتلغي.

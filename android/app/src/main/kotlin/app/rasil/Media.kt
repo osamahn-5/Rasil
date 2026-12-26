@@ -83,7 +83,7 @@ object Media {
      *   ما إلو لزوم بعد ما العملية ماتت (حتى ملف الكاميرا: cameraFile بيضيع معها).
      */
     fun purgeTempOnStart(ctx: Context) {
-        for (n in listOf("prep", "play", "open")) {
+        for (n in listOf("prep", "play", "open", "backup")) {
             try {
                 File(ctx.cacheDir, n).listFiles()?.forEach { it.deleteRecursively() }
             } catch (_: Exception) {

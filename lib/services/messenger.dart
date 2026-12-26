@@ -71,6 +71,9 @@ class Messenger with WidgetsBindingObserver {
   /// المحادثة يلي فعلاً قدّام عيون المستخدم هلأ.
   String? get _seenPeer => _foreground ? openPeer : null;
 
+  /// التطبيق قدّام المستخدم (للاسلكي: بيشتغل لحاله بس هيك).
+  bool get foreground => _foreground;
+
   /// الدفعة ٦: نفسها للمجموعات (رسائلها بتنحسب مقروءة فوراً).
   String? get seenPeer => _seenPeer;
 

@@ -78,8 +78,52 @@ void main() {
     expect(find.text('مرحبا يا جماعة'), findsOneWidget);
     expect(find.text('علي أضاف سارة.'), findsOneWidget);
     expect(find.text('2 أعضاء'), findsOneWidget);
-    expect(find.byTooltip('معلومات المجموعة'), findsOneWidget);
+    expect(find.byTooltip('المزيد'), findsOneWidget);
     expect(find.byType(TextField), findsOneWidget);
+  });
+
+  testWidgets('لاسلكي المجموعة: من القائمة، وزر كبير بدل الكتابة', (tester) async {
+    _phone(tester);
+    _mock(tester, _chat, (c) async => switch (c.method) {
+          'messages' => <Object?>[],
+          'contact' => {'peer': _g, 'name': 'العائلة', 'state': 1, 'kind': 1},
+          'groupInfo' => _info(),
+          'markRead' => 0,
+          _ => null,
+        });
+    await tester.pumpWidget(const MaterialApp(home: ChatScreen(peer: _g, title: 'العائلة')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('المزيد'));
+    await tester.pumpAndSettle();
+    expect(find.text('معلومات المجموعة'), findsOneWidget);
+    await tester.tap(find.text('وضع اللاسلكي'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('walkie-button')), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    expect(find.textContaining('أعضاء المجموعة'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 12));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('العودة إلى الكتابة'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('مجموعة طلعت منها: ما في خيار لاسلكي', (tester) async {
+    _phone(tester);
+    _mock(tester, _chat, (c) async => switch (c.method) {
+          'messages' => <Object?>[],
+          'contact' => {'peer': _g, 'name': 'العائلة', 'state': 1, 'kind': 1},
+          'groupInfo' => _info(active: false),
+          'markRead' => 0,
+          _ => null,
+        });
+    await tester.pumpWidget(const MaterialApp(home: ChatScreen(peer: _g, title: 'العائلة')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('المزيد'));
+    await tester.pumpAndSettle();
+    expect(find.text('معلومات المجموعة'), findsOneWidget);
+    expect(find.text('وضع اللاسلكي'), findsNothing);
   });
 
   testWidgets('طلعت من المجموعة: ما في كتابة', (tester) async {

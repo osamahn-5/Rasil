@@ -1102,7 +1102,9 @@ export class Mailbox extends DurableObject {
     this.sql.exec('DELETE FROM messages');
     this.sql.exec('DELETE FROM peers');
     this.sql.exec('DELETE FROM subs');
-    this.sql.exec('DELETE FROM gpend');
+    // إعادة تسجيل: المجموعات يلي فيها جديد بتضل معلّمة. السيرفر وقّف يبعتله لحتى يسحب (wake = 1)،
+    // فبلا هالعلامة الموبايل الجديد ما بيعرف إنه لازم يسحب، وبيضل ما يوصله شي من المجموعة.
+    if (kind !== 'reregister') this.sql.exec('DELETE FROM gpend');
     for (const k of ['push_token', 'push_at', 'ring', 'seen_policy', 'auth']) this.#delMeta(k);
     if (kind !== 'reregister') this.#delMeta('active');
     this.typingAt.clear();

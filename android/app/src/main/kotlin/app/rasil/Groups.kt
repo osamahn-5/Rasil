@@ -256,19 +256,72 @@ object Groups {
                 if (!Chat.uuidRe.matches(id)) null else id to ((m["role"] as? Number)?.toInt() ?: 0)
             }.take(MAX_MEMBERS)
             if (want.none { it.first == me }) return false
+            // محادثتها موجودة بلا المجموعة = رجعت من نسخة احتياطية
+            val restored = d.rawQuery("SELECT 1 FROM messages WHERE peer = ? LIMIT 1", arrayOf(g)).use { it.moveToFirst() }
             Chat.tx(d) {
                 ensureGroup(d, g)
+                // أعضاء من النسخة طلعوا من المجموعة بعدها: ما لازم يوصلهن مفتاحي
+                val now = want.map { it.first }.toSet()
+                for (p in members(d, g)) if (p !in now) d.delete("group_members", "gid = ? AND peer = ?", arrayOf(g, p))
                 for ((p, r) in want) putMember(d, g, p, if (r == ROLE_ADMIN) ROLE_ADMIN else ROLE_MEMBER)
                 val mine = want.firstOrNull { it.first == me }?.second == ROLE_ADMIN
                 d.execSQL(
                     "UPDATE groups SET active = 1, last = ?, me_role = ? WHERE gid = ?",
                     arrayOf<Any>(last, if (mine) ROLE_ADMIN else ROLE_MEMBER, g),
                 )
-                sysLine(d, g, "رجعتَ إلى هذه المجموعة. الرسائل الأقدم من هذا الجهاز غير متاحة.", 0)
+                val line = "sys-" + UUID.randomUUID()
+                sysLine(
+                    d, g,
+                    if (restored) "رجعتَ إلى هذه المجموعة. ما أُرسل بعد آخر نسخة احتياطية وقبل الآن غير متاح."
+                    else "رجعتَ إلى هذه المجموعة. الرسائل الأقدم من هذا الجهاز غير متاحة.",
+                    0, id = line,
+                )
+                // قبل أول رسالة جديدة (رقمها last + 1) وبعد كل القديم
+                d.execSQL("UPDATE messages SET pos = ? WHERE id = ?", arrayOf<Any>(last + 0.5, line))
             }
             true
         }
     }
+
+    /** محادثات مجموعات بلا مجموعة (رجعت من نسخة احتياطية): فلاتر بتسأل السيرفر عنها. */
+    fun orphans(ctx: Context): List<String> = synchronized(Chat) {
+        Chat.db(ctx).rawQuery(
+            "SELECT peer FROM contacts WHERE kind = $KIND_GROUP AND peer NOT IN (SELECT gid FROM groups) LIMIT 200",
+            arrayOf<String>(),
+        ).use { c ->
+            val out = mutableListOf<String>()
+            while (c.moveToNext()) out.add(c.getString(0))
+            out
+        }
+    }
+
+    /** مجموعة من النسخة ما عدت عضو فيها: بتضل للقراءة بس. */
+    fun restoreLeft(ctx: Context, g: String) {
+        synchronized(Chat) {
+            val d = Chat.db(ctx)
+            if (!isGroup(g) || Chat.stateOf(d, g) == null) return
+            d.insertWithOnConflict("groups", null, ContentValues().apply {
+                put("gid", g)
+                put("active", 0)
+                put("created", System.currentTimeMillis())
+            }, SQLiteDatabase.CONFLICT_IGNORE)
+        }
+    }
+
+    /** عضو من نسخة احتياطية: اسمه ورقمه للعرض. إذا المجموعة عندي فعلاً ما منضيف أعضاء. */
+    internal fun restoreMember(d: SQLiteDatabase, g: String, peer: String, name: String?, phone: String?) {
+        if (group(d, g) == null) {
+            d.insertWithOnConflict("group_members", null, ContentValues().apply {
+                put("gid", g)
+                put("peer", peer)
+            }, SQLiteDatabase.CONFLICT_IGNORE)
+        }
+        if (name != null) d.execSQL("UPDATE group_members SET name = ? WHERE gid = ? AND peer = ? AND name IS NULL", arrayOf<Any>(name, g, peer))
+        if (phone != null) d.execSQL("UPDATE group_members SET phone = ? WHERE gid = ? AND peer = ? AND phone IS NULL", arrayOf<Any>(phone, g, peer))
+    }
+
+    private fun mutedGroup(d: SQLiteDatabase, g: String): Boolean =
+        d.rawQuery("SELECT muted FROM contacts WHERE peer = ?", arrayOf(g)).use { c -> c.moveToFirst() && c.getInt(0) == 1 }
 
     /** معلومات المجموعة: الاسم، دوري، والأعضاء (المشرفين أول). */
     fun info(ctx: Context, g: String): Map<String, Any?>? {
@@ -793,7 +846,7 @@ object Groups {
             "t", "m" -> {
                 val text = m.optString("x").take(Chat.MAX_TEXT)
                 val media = if (m.optString("k") == "m") {
-                    Chat.parseMedia(m.optJSONObject("md"))?.also { it.remove("w") } ?: return mapOf("kind" to "ignored", "peer" to g)
+                    Chat.parseMedia(m.optJSONObject("md")) ?: return mapOf("kind" to "ignored", "peer" to g)
                 } else {
                     null
                 }
@@ -821,7 +874,10 @@ object Groups {
                 })
                 Chat.touch(d, g, pos, ts)
                 if (!open) d.execSQL("UPDATE contacts SET unread = unread + 1 WHERE peer = ?", arrayOf<Any>(g))
-                return mapOf("kind" to "text", "peer" to g, "id" to id, "media" to media?.optString("k"), "walkie" to false)
+                // لاسلكي المجموعات: بيشتغل لحاله بس إذا المرسل عضو، والمجموعة فعّالة ومش مكتومة
+                val walkie = media?.optBoolean("w") == true && from != Chat.me(d) &&
+                    isMember(d, g, from) && group(d, g)?.active == true && !mutedGroup(d, g)
+                return mapOf("kind" to "text", "peer" to g, "id" to id, "media" to media?.optString("k"), "walkie" to walkie)
             }
             "e" -> {
                 val target = m.optString("id")

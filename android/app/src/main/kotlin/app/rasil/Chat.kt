@@ -82,6 +82,7 @@ object Chat {
     const val M_SENDING = 1 // عم ينرفع (أو انقطع بالنص)
     const val M_READY = 2 // عندي ومشفّر
     const val M_FAILED = -1 // ما نرفع / ما عاد موجود عالسيرفر
+    const val M_GONE = -2 // من نسخة احتياطية بلا وسائط: الملف مش عندي
 
     fun createTables(d: SQLiteDatabase) {
         VaultStore.createTables(d)
@@ -166,28 +167,28 @@ object Chat {
                 while (c.moveToNext()) out.add(c.getString(0))
                 out
             }
-            for (peer in peers) {
-                val ids = d.rawQuery(
-                    "SELECT id FROM messages WHERE peer = ? ORDER BY ts ASC, pos ASC",
-                    arrayOf(peer),
-                ).use { c ->
-                    val out = mutableListOf<String>()
-                    while (c.moveToNext()) out.add(c.getString(0))
-                    out
-                }
-                ids.forEachIndexed { i, id ->
-                    d.execSQL("UPDATE messages SET pos = ? WHERE id = ?", arrayOf<Any>((i + 1).toDouble(), id))
-                }
-                d.execSQL(
-                    "UPDATE contacts SET last_pos = ? WHERE peer = ?",
-                    arrayOf<Any>(ids.size.toDouble(), peer),
-                )
-            }
+            for (peer in peers) reorderByTime(d, peer)
             d.execSQL("INSERT OR REPLACE INTO meta (k, v) VALUES ('chat_order_v2', X'31')")
             d.setTransactionSuccessful()
         } finally {
             d.endTransaction()
         }
+    }
+
+    /** ترتيب محادثة ثنائية كلها حسب الوقت (الإصلاح فوق، وبعد دمج نسخة احتياطية). */
+    internal fun reorderByTime(d: SQLiteDatabase, peer: String) {
+        val ids = d.rawQuery(
+            "SELECT id FROM messages WHERE peer = ? ORDER BY ts ASC, pos ASC",
+            arrayOf(peer),
+        ).use { c ->
+            val out = mutableListOf<String>()
+            while (c.moveToNext()) out.add(c.getString(0))
+            out
+        }
+        ids.forEachIndexed { i, id ->
+            d.execSQL("UPDATE messages SET pos = ? WHERE id = ?", arrayOf<Any>((i + 1).toDouble(), id))
+        }
+        d.execSQL("UPDATE contacts SET last_pos = ? WHERE peer = ?", arrayOf<Any>(ids.size.toDouble(), peer))
     }
 
     /** حساب جديد = مفاتيح جديدة: كل المحادثات القديمة ما عاد فينا نكمّلها. */

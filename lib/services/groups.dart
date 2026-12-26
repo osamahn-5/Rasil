@@ -192,6 +192,7 @@ class GroupService with WidgetsBindingObserver {
   void _onFrame(Map<String, dynamic> f) {
     switch (f['t']) {
       case 'ready':
+        unawaited(adoptOrphans());
         final gp = f['gp'];
         if (gp is List) {
           for (final g in gp) {
@@ -284,7 +285,12 @@ class GroupService with WidgetsBindingObserver {
       case 'text':
         final mk = r?['media'];
         final id = r?['id'];
-        if ((mk == 'image' || mk == 'voice') && id is String) MediaService.instance.autoDownloadId(id);
+        if (id is String && r?['walkie'] == true && Messenger.instance.foreground) {
+          // لاسلكي بالمجموعة: بيشتغل لحاله والتطبيق مفتوح (بالدور إذا وصل أكتر من وحدة)
+          unawaited(MediaService.instance.walkieIncoming(id));
+        } else if ((mk == 'image' || mk == 'voice') && id is String) {
+          MediaService.instance.autoDownloadId(id);
+        }
       case 'joined':
         // انضفت: القائمة الكاملة للأعضاء
         unawaited(refreshInfo(g));
@@ -308,6 +314,34 @@ class GroupService with WidgetsBindingObserver {
     }
     Messenger.instance.notifyChanged();
     _ack(g, seq.toInt());
+  }
+
+  bool _orphansBusy = false;
+
+  /// مجموعات رجعت محادثاتها من نسخة احتياطية (الدفعة ٨): منسأل السيرفر عن أعضائها هلأ،
+  /// ومنسحبها لحتى يرجع يبعتلنا. الكلفة: طلبين لكل مجموعة، مرة وحدة بعد الاستعادة.
+  /// بلا نسخة ما في ولا طلب (سؤال محلي بس).
+  Future<void> adoptOrphans() async {
+    if (_orphansBusy) return;
+    _orphansBusy = true;
+    try {
+      for (final g in await ChatStore.groupOrphans()) {
+        final r = await _ask({'t': 'ginfo', 'g': g}, key: 'info:$g');
+        if (r['ok'] == true) {
+          await ChatStore.groupAdopt(g, (r['members'] as List?) ?? const [], (r['last'] as num?)?.toInt() ?? 0);
+          await _pull(g);
+        } else if (r['error'] == 'not_member') {
+          await ChatStore.groupRestoreLeft(g);
+        } else {
+          return; // انقطعنا: منكمّل مع الاتصال الجاي
+        }
+        Messenger.instance.notifyChanged();
+      }
+    } catch (_) {
+      // الخزنة مشغولة: منجرّب مع الاتصال الجاي
+    } finally {
+      _orphansBusy = false;
+    }
   }
 
   final Set<String> _adopting = {};

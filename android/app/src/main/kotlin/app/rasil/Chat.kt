@@ -74,7 +74,7 @@ object Chat {
 
     // الرسائل المؤقتة: مدة الحذف (ثواني). ٠ = متوقفة. ٢٤ ساعة / ٧ أيام / ٩٠ يوم
     val TTL_CHOICES = setOf(0L, 86_400L, 604_800L, 7_776_000L)
-    private const val MAX_TTL = 7_776_000L
+    internal const val MAX_TTL = 7_776_000L
     private const val MAX_THUMB = 12_000
     private const val MAX_MEDIA = 100L * 1024 * 1024
     private val v4Re = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
@@ -87,6 +87,16 @@ object Chat {
     /** حبر سري: النص مغطّى لحتى يلمسه المستلم. بالإشعار والقائمة والاقتباس منعرض [INK_LABEL] بس. */
     const val FX_INK = 1
     const val INK_LABEL = "✨ رسالة بالحبر السري"
+
+    /** لعبة (Games.kt): body فيه حالتها، فما منعرضه كنص أبداً. */
+    const val FX_GAME = 2
+
+    /** نص بديل للرسائل يلي ما لازم يطلع body تبعها (null = عادية). */
+    private fun fxLabel(fx: Int): String? = when (fx) {
+        FX_INK -> INK_LABEL
+        FX_GAME -> Games.LABEL
+        else -> null
+    }
 
     /** المؤثر من رسالة واصلة أو من نسخة احتياطية (يلي ما منعرفه = بلا مؤثر). */
     internal fun fxOf(v: Int): Int = if (v == FX_INK) FX_INK else 0
@@ -378,7 +388,7 @@ object Chat {
      * علامة «وصلت/انقرت» أو طلب إعادة: إذا في وحدة لنفس الشخص لسا ما انبعتت،
      * منضيف عليها بدل ما نعمل رسالة جديدة (توفير للسيرفر).
      */
-    private fun queueIds(d: SQLiteDatabase, peer: String, kind: String, base: JSONObject, ids: List<String>) {
+    internal fun queueIds(d: SQLiteDatabase, peer: String, kind: String, base: JSONObject, ids: List<String>) {
         if (ids.isEmpty()) return
         val row = d.rawQuery(
             "SELECT id, content FROM outbox WHERE peer = ? AND kind = ? AND tried = 0 ORDER BY seq DESC LIMIT 1",
@@ -563,6 +573,7 @@ object Chat {
         return tx(d) {
             if (!myEditable(d, peer, id)) return@tx false
             if (mediaOf(d, id) != null) return@tx false // الوسائط ما بتنعدّل
+            if (d.rawQuery("SELECT 1 FROM messages WHERE id = ? AND fx = $FX_GAME", arrayOf(id)).use { it.moveToFirst() }) return@tx false
             d.execSQL("UPDATE messages SET body = ?, edited = 1 WHERE id = ?", arrayOf<Any>(body, id))
             if (unsentRow(d, id)) {
                 // لسا ما انبعتت: منبعتها معدّلة من الأساس
@@ -767,7 +778,7 @@ object Chat {
             System.arraycopy(ser, 0, out, 1, ser.size)
             d.execSQL("UPDATE outbox SET tried = 1 WHERE id = ?", arrayOf<Any>(id))
             // push: بس الرسائل النصية بتصحّي موبايل المستلم بإشعار (١.٧)، العلامات لا
-            mapOf("id" to id, "peer" to peer, "body" to b64(out), "push" to (kind == "t" || kind == "m" || kind == "x"))
+            mapOf("id" to id, "peer" to peer, "body" to b64(out), "push" to (kind == "t" || kind == "m" || kind == "x" || kind == "g"))
         }
     }
 
@@ -874,6 +885,7 @@ object Chat {
             // الدفعة ٦: مفتاح مرسل لمجموعة، أو طلب مفتاحي (ما بيعملوا محادثة)
             "gk" -> return Groups.onSenderKey(d, from, m, openPeer)
             "gkr" -> return Groups.onKeyRequest(d, from, m)
+            "g" -> return Games.onGame(d, from, id, m, openPeer)
             "t", "m" -> {
                 val text = m.optString("x").take(MAX_TEXT)
                 val media = if (m.optString("k") == "m") {
@@ -943,7 +955,7 @@ object Chat {
                 if (!uuidRe.matches(target) || text.isEmpty()) return mapOf("kind" to "ignored", "peer" to from)
                 val since = System.currentTimeMillis() - EDIT_WINDOW_MS - EDIT_GRACE_MS
                 d.execSQL(
-                    "UPDATE messages SET body = ?, edited = 1 WHERE id = ? AND peer = ? AND dir = $IN AND deleted = 0 AND ts >= ?",
+                    "UPDATE messages SET body = ?, edited = 1 WHERE id = ? AND peer = ? AND dir = $IN AND deleted = 0 AND fx != $FX_GAME AND ts >= ?",
                     arrayOf<Any>(text, target, from, since),
                 )
                 return mapOf("kind" to "edit", "peer" to from, "ids" to listOf(target))
@@ -992,7 +1004,7 @@ object Chat {
                 for (i in 0 until minOf(ids.length(), 400)) {
                     val mid = ids.getString(i)
                     d.rawQuery(
-                        "SELECT c, body, ts, reply_to, media, mstate, expires, fx FROM messages WHERE id = ? AND peer = ? AND dir = $MINE AND deleted = 0",
+                        "SELECT c, body, ts, reply_to, media, mstate, expires, fx FROM messages WHERE id = ? AND peer = ? AND dir = $MINE AND deleted = 0 AND fx != $FX_GAME",
                         arrayOf(mid, from),
                     ).use { c ->
                         if (c.moveToFirst()) {
@@ -1008,6 +1020,7 @@ object Chat {
                         }
                     }
                 }
+                n += Games.resend(d, from, (0 until minOf(ids.length(), 400)).map { ids.optString(it) })
                 return mapOf("kind" to "retry", "peer" to from, "count" to n)
             }
         }
@@ -1149,7 +1162,7 @@ object Chat {
                     "kind" to c.getInt(13),
                     // المجموعات: مين بعت آخر رسالة، والسطور فيها أسماء
                     "sender_name" to (if (c.getInt(13) == Groups.KIND_GROUP && !c.isNull(14)) Groups.nameIn(d, c.getString(0), c.getString(14)) else null),
-                    "last" to (if (c.isNull(4)) null else if (c.getInt(15) == FX_INK && c.getInt(9) == 0) INK_LABEL else if (c.getInt(13) == Groups.KIND_GROUP) Groups.render(d, c.getString(0), c.getString(4)) else c.getString(4)),
+                    "last" to (if (c.isNull(4)) null else if (c.getInt(9) == 0 && fxLabel(c.getInt(15)) != null) fxLabel(c.getInt(15)) else if (c.getInt(13) == Groups.KIND_GROUP) Groups.render(d, c.getString(0), c.getString(4)) else c.getString(4)),
                 ))
             }
             out
@@ -1211,6 +1224,10 @@ object Chat {
                 base["deleted"] = c.getInt(7) == 1
                 base["pos"] = c.getDouble(15)
                 base["ink"] = c.getInt(18) == FX_INK
+                if (c.getInt(18) == FX_GAME && c.getInt(7) == 0) {
+                    base["game"] = c.getString(3)
+                    base["body"] = Games.LABEL
+                }
                 if (!c.isNull(8)) {
                     base["reply_to"] = c.getString(8)
                     // الرسالة الأصلية ممكن تكون انمسحت من عندي
@@ -1218,7 +1235,7 @@ object Chat {
                     if (!c.isNull(9)) {
                         val qBody = c.getString(9).take(200)
                         val qKind = if (c.isNull(14)) null else JSONObject(c.getString(14)).optString("k")
-                        base["reply_body"] = if (c.getInt(11) == 1) "" else if (c.getInt(19) == FX_INK) INK_LABEL else qBody.ifEmpty { mediaLabel(qKind) }
+                        base["reply_body"] = if (c.getInt(11) == 1) "" else fxLabel(c.getInt(19)) ?: qBody.ifEmpty { mediaLabel(qKind) }
                         base["reply_kind"] = qKind
                         base["reply_mine"] = c.getInt(10) == MINE
                         base["reply_deleted"] = c.getInt(11) == 1
@@ -1261,7 +1278,7 @@ object Chat {
             while (c.moveToNext()) {
                 val body = c.getString(0)
                 val line = if (c.isNull(1)) {
-                    if (c.getInt(3) == FX_INK) INK_LABEL else body
+                    fxLabel(c.getInt(3)) ?: body
                 } else {
                     val mj = JSONObject(c.getString(1))
                     val label = if (mj.optBoolean("w")) "📻 لاسلكي" else mediaLabel(mj.optString("k"))
@@ -1572,13 +1589,13 @@ object Chat {
 
     // ───────────── الدفعة ٤: الرسائل المؤقتة ─────────────
 
-    private fun ttlOf(d: SQLiteDatabase, peer: String): Long =
+    internal fun ttlOf(d: SQLiteDatabase, peer: String): Long =
         d.rawQuery("SELECT ttl FROM contacts WHERE peer = ?", arrayOf(peer)).use { c ->
             if (c.moveToFirst()) c.getLong(0) else 0L
         }
 
     /** مدة رسالة مني من وقت حذفها (لإعادة إرسالها بنفس المدة). */
-    private fun ttlFrom(expires: Long, ts: Long): Long =
+    internal fun ttlFrom(expires: Long, ts: Long): Long =
         if (expires <= 0) 0L else ((expires - ts) / 1000).coerceIn(1, MAX_TTL)
 
     private fun ttlLabel(ttl: Long): String = when (ttl) {

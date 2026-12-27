@@ -188,6 +188,25 @@ class Messenger with WidgetsBindingObserver {
     return m;
   }
 
+  /// المرحلة ٧.٢: دعوة للعب إكس أو.
+  Future<bool> gameStart(String peer) async {
+    final id = await ChatStore.gameStart(peer);
+    _changed();
+    unawaited(pump());
+    return id != null;
+  }
+
+  /// لعبت بخانة (الخزنة بتتأكد إنو دوري والخانة فاضية).
+  Future<bool> gamePlay(String peer, String id, int cell) async {
+    final ok = await ChatStore.gamePlay(peer, id, cell);
+    if (ok) {
+      touch([id]);
+      _changed();
+      unawaited(pump());
+    }
+    return ok;
+  }
+
   /// تعديل رسالتي (خلال ٢٤ ساعة).
   Future<bool> edit(String peer, String id, String text) async {
     final ok = await ChatStore.editMessage(peer, id, text);
@@ -669,6 +688,7 @@ class Messenger with WidgetsBindingObserver {
         }
         _changed();
         _schedulePump(_receiptDelay);
+      case 'turn': // المرحلة ٧.٢: لعب الطرف التاني
       case 'edit':
       case 'delete':
       case 'receipt':

@@ -2,7 +2,7 @@ name: rasil
 description: "رَسيل: تطبيق مراسلة مشفّر من طرف لطرف."
 publish_to: 'none'
 
-version: 0.0.15+15
+version: 0.0.16+16
 
 environment:
   sdk: ^3.5.0

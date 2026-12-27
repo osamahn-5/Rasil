@@ -552,6 +552,14 @@ class MainActivity : FlutterActivity() {
                                 call.argument<String>("replyTo"),
                                 call.argument<Boolean>("ink") ?: false,
                             )
+                            // المرحلة ٧: الألعاب
+                            "gameStart" -> Games.start(ctx, call.argument<String>("peer") ?: "")
+                            "gamePlay" -> Games.play(
+                                ctx,
+                                call.argument<String>("peer") ?: "",
+                                call.argument<String>("id") ?: "",
+                                call.argument<Int>("cell") ?: -1,
+                            )
                             // الدفعة ١
                             "editMessage" -> Chat.editMessage(
                                 ctx,

@@ -15,6 +15,7 @@ import '../../widgets/common.dart';
 import '../../widgets/disappearing.dart';
 import '../group/group_info_screen.dart';
 import 'ink_text.dart';
+import 'xo_card.dart';
 import '../more/contact_info_screen.dart';
 import '../more/safety_number_screen.dart';
 import 'media_widgets.dart';
@@ -311,7 +312,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (!m.deleted && !blocked && _accepted) item('reply', 'رد', Icons.reply_rounded),
-                if (!m.deleted && m.text.isNotEmpty && (m.mine || !m.ink)) item('copy', 'نسخ', Icons.copy_rounded),
+                if (!m.deleted && m.text.isNotEmpty && m.game == null && (m.mine || !m.ink)) item('copy', 'نسخ', Icons.copy_rounded),
                 if (m.textEditable) item('edit', 'تعديل', Icons.edit_outlined),
                 if (!m.deleted &&
                     m.media != null &&
@@ -461,6 +462,43 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   // ───────────── الدفعة ٢: الوسائط ─────────────
 
+  /// المرحلة ٧.٢: جولة إكس أو جديدة.
+  Future<void> _newGame() async {
+    var ok = false;
+    try {
+      ok = await Messenger.instance.gameStart(widget.peer);
+    } catch (_) {}
+    if (!mounted) return;
+    if (!ok) {
+      showRasilSnack(context, 'تعذّر بدء اللعبة. حاول مجدداً.');
+    } else if (_scroll.hasClients) {
+      unawaited(_scroll.animateTo(0, duration: const Duration(milliseconds: 250), curve: Curves.easeOut));
+    }
+  }
+
+  /// آخر لعبة محمّلة بالمحادثة.
+  ChatMsg? get _lastGame {
+    for (final m in _messages.reversed) {
+      if (m.game != null && !m.deleted) return m;
+    }
+    return null;
+  }
+
+  /// دوري بلعبة طلعت لفوق بين الرسائل: منعرض شريط صغير يفتحها.
+  ChatMsg? get _gameWaiting {
+    final g = _lastGame;
+    if (g == null || !g.game!.myTurn || _isGroup || !_accepted) return null;
+    return _messages.length - 1 - _messages.lastIndexOf(g) >= 4 ? g : null;
+  }
+
+  void _openGame(String id) => showModalBottomSheet<void>(
+        context: context,
+        backgroundColor: RasilPalette.creamTop,
+        isScrollControlled: true,
+        shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(28))),
+        builder: (_) => XoSheet(peer: widget.peer, id: id, peerTitle: _title),
+      );
+
   Future<void> _attach() async {
     final choice = await showModalBottomSheet<String>(
       context: context,
@@ -484,6 +522,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 item('camera_video', 'تصوير فيديو', Icons.videocam_outlined),
                 item('file', 'مستند أو ملف', Icons.insert_drive_file_outlined),
                 if (_editing == null) item('ink', 'رسالة بالحبر السري', Icons.auto_awesome_rounded),
+                if (!_isGroup) item('xo', 'لعبة إكس أو', Icons.grid_3x3_rounded),
               ],
             ),
           ),
@@ -491,6 +530,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       },
     );
     if (choice == null || !mounted) return;
+    if (choice == 'xo') {
+      await _newGame();
+      return;
+    }
     if (choice == 'ink') {
       setState(() => _ink = true);
       _focus.requestFocus();
@@ -823,6 +866,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           else if (_walkie)
             _walkieBar(t)
           else ...[
+            if (_gameWaiting case final g?) XoTurnBar(onTap: () => _openGame(g.id)),
             if (_ink && _editing == null) _InkBar(onClose: () => setState(() => _ink = false)),
             if (_reply != null || _editing != null)
               _ComposeBanner(
@@ -1056,7 +1100,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final newDay = idx == 0 || DateUtils.dateOnly(_messages[idx - 1].time) != d;
     final Widget body = m.system
         ? _Chip(text: m.text, lock: true)
-        : _Bubble(m: m, peerTitle: _title, group: _isGroup, onLongPress: () => _actions(m));
+        : _Bubble(
+            m: m,
+            peerTitle: _title,
+            group: _isGroup,
+            onLongPress: () => _actions(m),
+            onPlay: _accepted && m.game != null ? (cell) => Messenger.instance.gamePlay(widget.peer, m.id, cell) : null,
+            onAgain: _accepted && m.id == _lastGame?.id ? _newGame : null,
+          );
     if (!newDay) return body;
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -1173,7 +1224,18 @@ class _Chip extends StatelessWidget {
 }
 
 class _Bubble extends StatelessWidget {
-  const _Bubble({required this.m, required this.peerTitle, required this.onLongPress, this.group = false});
+  const _Bubble({
+    required this.m,
+    required this.peerTitle,
+    required this.onLongPress,
+    this.group = false,
+    this.onPlay,
+    this.onAgain,
+  });
+
+  /// المرحلة ٧.٢: لعبت بخانة / جولة جديدة (بآخر لعبة بس).
+  final ValueChanged<int>? onPlay;
+  final VoidCallback? onAgain;
 
   final ChatMsg m;
   final String peerTitle;
@@ -1203,9 +1265,12 @@ class _Bubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
-    final fg = m.mine ? Colors.white : RasilPalette.navy;
+    // اللعبة: بطاقة فاتحة من الجهتين (الألوان لازم تبيّن)
+    final game = m.deleted ? null : m.game;
+    final dark = m.mine && game == null;
+    final fg = dark ? Colors.white : RasilPalette.navy;
     final meta = t.bodySmall?.copyWith(
-      color: m.mine ? Colors.white70 : RasilPalette.textSecondary,
+      color: dark ? Colors.white70 : RasilPalette.textSecondary,
       fontSize: 11,
     );
     final reply = m.reply;
@@ -1221,8 +1286,9 @@ class _Bubble extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
           constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.75),
           decoration: BoxDecoration(
-            gradient: m.mine ? RasilPalette.sentGradient : null,
-            color: m.mine ? null : const Color(0xF2F1E6D6),
+            gradient: dark ? RasilPalette.sentGradient : null,
+            color: dark ? null : (game != null ? RasilPalette.creamTop : const Color(0xF2F1E6D6)),
+            border: game != null ? Border.all(color: RasilPalette.cardBorder) : null,
             borderRadius: BorderRadiusDirectional.only(
               topStart: const Radius.circular(20),
               topEnd: const Radius.circular(20),
@@ -1311,6 +1377,8 @@ class _Bubble extends StatelessWidget {
                     ),
                   ],
                 )
+              else if (game != null)
+                XoCard(game: game, peerTitle: peerTitle, onPlay: onPlay, onAgain: onAgain)
               else if (m.ink && m.text.isNotEmpty)
                 InkText(
                   m.text,
@@ -1333,7 +1401,7 @@ class _Bubble extends StatelessWidget {
                   Text(hhmm(m.time), style: meta),
                   if (m.mine && !m.deleted) ...[
                     const SizedBox(width: 4),
-                    StatusTick(m.status, light: true),
+                    StatusTick(m.status, light: dark),
                   ],
                 ],
               ),

@@ -550,6 +550,7 @@ class MainActivity : FlutterActivity() {
                                 call.argument<String>("peer") ?: "",
                                 call.argument<String>("text") ?: "",
                                 call.argument<String>("replyTo"),
+                                call.argument<Boolean>("ink") ?: false,
                             )
                             // الدفعة ١
                             "editMessage" -> Chat.editMessage(

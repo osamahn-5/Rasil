@@ -180,8 +180,8 @@ class Messenger with WidgetsBindingObserver {
 
   /// رسالة جديدة من المستخدم: بتنحفظ فوراً وبتطلع عالشاشة، وبتنبعت بالخلفية.
   /// الرد على طلب مراسلة = قبوله.
-  Future<ChatMsg?> sendText(String peer, String text, {String? replyTo}) async {
-    final m = await ChatStore.queueText(peer, text, replyTo: replyTo);
+  Future<ChatMsg?> sendText(String peer, String text, {String? replyTo, bool ink = false}) async {
+    final m = await ChatStore.queueText(peer, text, replyTo: replyTo, ink: ink);
     peersChanged();
     _changed();
     pump();

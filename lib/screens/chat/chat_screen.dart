@@ -14,6 +14,7 @@ import '../../theme/rasil_widgets.dart';
 import '../../widgets/common.dart';
 import '../../widgets/disappearing.dart';
 import '../group/group_info_screen.dart';
+import 'ink_text.dart';
 import '../more/contact_info_screen.dart';
 import '../more/safety_number_screen.dart';
 import 'media_widgets.dart';
@@ -70,6 +71,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   // الدفعة ٢: تسجيل رسالة صوتية (ضغطة مطوّلة عالمايك)
   bool _recording = false;
+
+  /// المرحلة ٧: الرسالة الجاية بالحبر السري (لرسالة وحدة بس، وبعدها بيرجع عادي).
+  bool _ink = false;
 
   /// الدفعة ٥: وضع اللاسلكي (زر كبير: اضغط واحكي، وبيشتغل لحاله عند الطرف التاني).
   bool _walkie = false;
@@ -249,9 +253,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     _sending = true;
     final editing = _editing;
     final reply = _reply;
+    final ink = _ink && editing == null;
     _input.clear();
     _stopTyping();
     setState(() {
+      if (editing == null) _ink = false;
       _editing = null;
       _reply = null;
     });
@@ -262,7 +268,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           if (!ok && mounted) showRasilSnack(context, 'انتهت مدة تعديل هذه الرسالة.');
         }
       } else {
-        await Messenger.instance.sendText(widget.peer, t, replyTo: reply?.id);
+        await Messenger.instance.sendText(widget.peer, t, replyTo: reply?.id, ink: ink);
         _toBottom();
       }
     } catch (_) {
@@ -305,7 +311,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (!m.deleted && !blocked && _accepted) item('reply', 'رد', Icons.reply_rounded),
-                if (!m.deleted && m.text.isNotEmpty) item('copy', 'نسخ', Icons.copy_rounded),
+                if (!m.deleted && m.text.isNotEmpty && (m.mine || !m.ink)) item('copy', 'نسخ', Icons.copy_rounded),
                 if (m.textEditable) item('edit', 'تعديل', Icons.edit_outlined),
                 if (!m.deleted &&
                     m.media != null &&
@@ -477,6 +483,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 item('gallery_video', 'فيديو من المعرض', Icons.video_library_outlined),
                 item('camera_video', 'تصوير فيديو', Icons.videocam_outlined),
                 item('file', 'مستند أو ملف', Icons.insert_drive_file_outlined),
+                if (_editing == null) item('ink', 'رسالة بالحبر السري', Icons.auto_awesome_rounded),
               ],
             ),
           ),
@@ -484,6 +491,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       },
     );
     if (choice == null || !mounted) return;
+    if (choice == 'ink') {
+      setState(() => _ink = true);
+      _focus.requestFocus();
+      return;
+    }
     final kind = choice == 'file'
         ? MediaKind.file
         : choice.endsWith('video')
@@ -811,10 +823,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           else if (_walkie)
             _walkieBar(t)
           else ...[
+            if (_ink && _editing == null) _InkBar(onClose: () => setState(() => _ink = false)),
             if (_reply != null || _editing != null)
               _ComposeBanner(
                 editing: _editing != null,
-                text: (_editing ?? _reply)!.text,
+                text: _editing == null && _reply!.ink ? '✨ رسالة بالحبر السري' : (_editing ?? _reply)!.text,
                 title: _editing != null
                     ? 'تعديل الرسالة'
                     : (_reply!.mine ? 'رد على نفسك' : 'رد على ${_reply!.senderName ?? _title}'),
@@ -856,14 +869,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                               maxLength: 4000,
                               textInputAction: TextInputAction.newline,
                               style: t.bodyLarge,
-                              decoration: const InputDecoration(
-                                hintText: 'اكتب رسالة...',
+                              decoration: InputDecoration(
+                                hintText: _ink ? 'اكتب رسالة سرية...' : 'اكتب رسالة...',
                                 filled: false,
                                 counterText: '',
                                 border: InputBorder.none,
                                 enabledBorder: InputBorder.none,
                                 focusedBorder: InputBorder.none,
-                                contentPadding: EdgeInsets.symmetric(vertical: 12),
+                                contentPadding: const EdgeInsets.symmetric(vertical: 12),
                               ),
                             ),
                           ),
@@ -880,9 +893,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   Container(
                     width: 50,
                     height: 50,
-                    decoration: const BoxDecoration(
+                    decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      gradient: RasilPalette.blueGradient,
+                      gradient: _ink && hasText ? RasilPalette.goldGradient : RasilPalette.blueGradient,
                       boxShadow: RasilPalette.blueGlow,
                     ),
                     child: GestureDetector(
@@ -1298,6 +1311,15 @@ class _Bubble extends StatelessWidget {
                     ),
                   ],
                 )
+              else if (m.ink && m.text.isNotEmpty)
+                InkText(
+                  m.text,
+                  key: ValueKey('ink-${m.id}'),
+                  style: t.bodyLarge!.copyWith(color: fg),
+                  dust: m.mine
+                      ? const [Color(0xFFF6CE7C), Colors.white, Color(0xFFBFD6FF)]
+                      : const [Color(0xFFC9974A), RasilPalette.navy, Color(0xFFDDA040)],
+                )
               else if (m.text.isNotEmpty)
                 Text(m.text, style: t.bodyLarge?.copyWith(color: fg)),
               const SizedBox(height: 2),
@@ -1318,6 +1340,50 @@ class _Bubble extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// فوق شريط الكتابة: الرسالة الجاية رح تنبعت بالحبر السري.
+class _InkBar extends StatelessWidget {
+  const _InkBar({required this.onClose});
+
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    return Container(
+      key: const Key('ink-bar'),
+      margin: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+      padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.92),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: RasilPalette.gold),
+        boxShadow: RasilPalette.softShadow,
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.auto_awesome_rounded, color: RasilPalette.gold, size: 20),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text('حبر سري', style: t.titleSmall),
+                Text('تصل الرسالة مغطاة، وتنكشف بالمسح عليها.', style: t.bodySmall),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: 'إلغاء الحبر السري',
+            onPressed: onClose,
+            icon: const Icon(Icons.close_rounded, color: RasilPalette.navy, size: 20),
+          ),
+        ],
       ),
     );
   }

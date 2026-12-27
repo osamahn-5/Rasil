@@ -399,6 +399,7 @@ object Backup {
                 put("deleted", if (o.optInt("deleted") == 1) 1 else 0)
                 str(o, "reply_to", 80)?.takeIf { idRe.matches(it) }?.let { put("reply_to", it) }
                 str(o, "sender", 40)?.takeIf { Chat.uuidRe.matches(it) }?.let { put("sender", who(it)) }
+                put("fx", if (md == null) Chat.fxOf(o.optInt("fx")) else 0)
                 if (md != null) {
                     put("media", md.toString())
                     // لسا ما نزلت من السيرفر: ممكن تكون لسا هنيك. غير هيك ناطرة ملفها من النسخة

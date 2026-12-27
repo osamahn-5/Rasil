@@ -35,6 +35,7 @@ class ChatMsg {
     this.pos = 0,
     this.sender,
     this.senderName,
+    this.ink = false,
   });
 
   factory ChatMsg.from(Map<Object?, Object?> m) {
@@ -53,6 +54,7 @@ class ChatMsg {
       pos: (m['pos'] as num?)?.toDouble() ?? 0,
       sender: m['sender'] as String?,
       senderName: m['sender_name'] as String?,
+      ink: m['ink'] == true,
       reply: replyTo == null
           ? null
           : ReplyRef(
@@ -70,6 +72,9 @@ class ChatMsg {
   /// الدفعة ٦: بالمجموعات، مين بعت الرسالة (رقم حسابه واسمه للعرض).
   final String? sender;
   final String? senderName;
+
+  /// المرحلة ٧: حبر سري (النص مغطّى لحتى ينلمس).
+  final bool ink;
 
   final String id;
   final bool mine;
@@ -463,9 +468,9 @@ class ChatStore {
     return Contact.from(m);
   }
 
-  static Future<ChatMsg?> queueText(String peer, String text, {String? replyTo}) async {
+  static Future<ChatMsg?> queueText(String peer, String text, {String? replyTo, bool ink = false}) async {
     final m = await _call<Map<Object?, Object?>>(
-        'queueText', {'peer': peer, 'text': text, if (replyTo != null) 'replyTo': replyTo});
+        'queueText', {'peer': peer, 'text': text, if (replyTo != null) 'replyTo': replyTo, if (ink) 'ink': true});
     return m == null ? null : ChatMsg.from(m);
   }
 

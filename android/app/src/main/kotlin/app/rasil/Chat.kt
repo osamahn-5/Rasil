@@ -84,6 +84,13 @@ object Chat {
     const val M_FAILED = -1 // ما نرفع / ما عاد موجود عالسيرفر
     const val M_GONE = -2 // من نسخة احتياطية بلا وسائط: الملف مش عندي
 
+    /** حبر سري: النص مغطّى لحتى يلمسه المستلم. بالإشعار والقائمة والاقتباس منعرض [INK_LABEL] بس. */
+    const val FX_INK = 1
+    const val INK_LABEL = "✨ رسالة بالحبر السري"
+
+    /** المؤثر من رسالة واصلة أو من نسخة احتياطية (يلي ما منعرفه = بلا مؤثر). */
+    internal fun fxOf(v: Int): Int = if (v == FX_INK) FX_INK else 0
+
     fun createTables(d: SQLiteDatabase) {
         VaultStore.createTables(d)
         d.execSQL(
@@ -129,6 +136,8 @@ object Chat {
         // الدفعة ٦: المجموعات (المحادثة صف بـ contacts نوعه 1، ورسائلها فيها مين بعت)
         addColumn(d, "contacts", "kind", "INTEGER NOT NULL DEFAULT 0")
         addColumn(d, "messages", "sender", "TEXT")
+        // المرحلة ٧: مؤثر الرسالة (FX_INK = حبر سري)
+        addColumn(d, "messages", "fx", "INTEGER NOT NULL DEFAULT 0")
         Groups.createTables(d)
         repairOrder(d)
     }
@@ -472,7 +481,7 @@ object Chat {
 
     /** رسالة نصية جديدة: بتنحفظ فوراً (بتطلع عالشاشة) وبتستنّى دورها لتنبعت. */
     @Synchronized
-    fun queueText(ctx: Context, peer: String, text: String, replyTo: String? = null): Map<String, Any?> {
+    fun queueText(ctx: Context, peer: String, text: String, replyTo: String? = null, ink: Boolean = false): Map<String, Any?> {
         val d = db(ctx)
         val body = text.trim().take(MAX_TEXT)
         require(body.isNotEmpty()) { "empty" }
@@ -505,14 +514,15 @@ object Chat {
                 put("pos", pos)
                 if (q != null) put("reply_to", q)
                 if (ttl > 0) put("expires", now + ttl * 1000)
+                if (ink) put("fx", FX_INK)
             })
             touch(d, peer, pos, now)
-            queue(d, id, peer, "t", textContent(d, c, body, now, q, ttl))
+            queue(d, id, peer, "t", textContent(d, c, body, now, q, ttl, if (ink) FX_INK else 0))
             mapOf("id" to id, "peer" to peer, "dir" to MINE, "body" to body, "ts" to now, "status" to PENDING)
         }
     }
 
-    private fun textContent(d: SQLiteDatabase, c: Long, body: String, ts: Long, replyTo: String? = null, ttl: Long = 0): JSONObject {
+    private fun textContent(d: SQLiteDatabase, c: Long, body: String, ts: Long, replyTo: String? = null, ttl: Long = 0, fx: Int = 0): JSONObject {
         val o = JSONObject()
             .put("k", "t")
             .put("c", c)
@@ -522,6 +532,7 @@ object Chat {
             .put("n", metaText(d, "name") ?: "")
         if (replyTo != null) o.put("q", replyTo)
         if (ttl > 0) o.put("e", ttl)
+        if (fx != 0) o.put("fx", fx)
         return o
     }
 
@@ -555,12 +566,12 @@ object Chat {
             d.execSQL("UPDATE messages SET body = ?, edited = 1 WHERE id = ?", arrayOf<Any>(body, id))
             if (unsentRow(d, id)) {
                 // لسا ما انبعتت: منبعتها معدّلة من الأساس
-                d.rawQuery("SELECT c, ts, reply_to FROM messages WHERE id = ?", arrayOf(id)).use { c ->
+                d.rawQuery("SELECT c, ts, reply_to, expires, fx FROM messages WHERE id = ?", arrayOf(id)).use { c ->
                     if (c.moveToFirst()) {
                         val q = if (c.isNull(2)) null else c.getString(2)
                         d.update(
                             "outbox",
-                            ContentValues().apply { put("content", textContent(d, c.getLong(0), body, c.getLong(1), q).toString()) },
+                            ContentValues().apply { put("content", textContent(d, c.getLong(0), body, c.getLong(1), q, ttlFrom(c.getLong(3), c.getLong(1)), c.getInt(4)).toString()) },
                             "id = ?",
                             arrayOf(id),
                         )
@@ -898,6 +909,7 @@ object Chat {
                     put("status", if (open) 1 else 0)
                     put("pos", pos)
                     if (replyTo != null) put("reply_to", replyTo)
+                    if (media == null) put("fx", fxOf(m.optInt("fx")))
                     if (media != null) {
                         put("media", media.toString())
                         put("mstate", M_REMOTE)
@@ -980,14 +992,14 @@ object Chat {
                 for (i in 0 until minOf(ids.length(), 400)) {
                     val mid = ids.getString(i)
                     d.rawQuery(
-                        "SELECT c, body, ts, reply_to, media, mstate, expires FROM messages WHERE id = ? AND peer = ? AND dir = $MINE AND deleted = 0",
+                        "SELECT c, body, ts, reply_to, media, mstate, expires, fx FROM messages WHERE id = ? AND peer = ? AND dir = $MINE AND deleted = 0",
                         arrayOf(mid, from),
                     ).use { c ->
                         if (c.moveToFirst()) {
                             val q = if (c.isNull(3)) null else c.getString(3)
                             val ttl = ttlFrom(c.getLong(6), c.getLong(2))
                             if (c.isNull(4)) {
-                                queue(d, mid, from, "t", textContent(d, c.getLong(0), c.getString(1), c.getLong(2), q, ttl))
+                                queue(d, mid, from, "t", textContent(d, c.getLong(0), c.getString(1), c.getLong(2), q, ttl, c.getInt(7)))
                                 n++
                             } else if (c.getInt(5) == M_READY) {
                                 queue(d, mid, from, "m", mediaContent(d, c.getLong(0), c.getString(1), c.getLong(2), JSONObject(c.getString(4)), q, ttl))
@@ -1113,7 +1125,7 @@ object Chat {
         val d = db(ctx)
         sweepIn(d)
         return d.rawQuery(
-            "SELECT c.peer, c.phone, c.name, c.unread, m.body, m.ts, m.dir, m.status, c.state, m.deleted, m.media, c.muted, c.ttl, c.kind, m.sender FROM contacts c " +
+            "SELECT c.peer, c.phone, c.name, c.unread, m.body, m.ts, m.dir, m.status, c.state, m.deleted, m.media, c.muted, c.ttl, c.kind, m.sender, m.fx FROM contacts c " +
                 "LEFT JOIN messages m ON m.id = (SELECT id FROM messages WHERE peer = c.peer ORDER BY pos DESC LIMIT 1) " +
                 "WHERE c.hidden = ? ORDER BY c.last_ts DESC LIMIT 500",
             arrayOf(if (hidden) "1" else "0"),
@@ -1125,7 +1137,6 @@ object Chat {
                     "phone" to (if (c.isNull(1)) null else c.getString(1)),
                     "name" to (if (c.isNull(2)) null else c.getString(2)),
                     "unread" to c.getInt(3),
-                    "last" to (if (c.isNull(4)) null else c.getString(4)),
                     "ts" to (if (c.isNull(5)) 0L else c.getLong(5)),
                     "dir" to (if (c.isNull(6)) -1 else c.getInt(6)),
                     "status" to (if (c.isNull(7)) 0 else c.getInt(7)),
@@ -1138,7 +1149,7 @@ object Chat {
                     "kind" to c.getInt(13),
                     // المجموعات: مين بعت آخر رسالة، والسطور فيها أسماء
                     "sender_name" to (if (c.getInt(13) == Groups.KIND_GROUP && !c.isNull(14)) Groups.nameIn(d, c.getString(0), c.getString(14)) else null),
-                    "last" to (if (c.isNull(4)) null else if (c.getInt(13) == Groups.KIND_GROUP) Groups.render(d, c.getString(0), c.getString(4)) else c.getString(4)),
+                    "last" to (if (c.isNull(4)) null else if (c.getInt(15) == FX_INK && c.getInt(9) == 0) INK_LABEL else if (c.getInt(13) == Groups.KIND_GROUP) Groups.render(d, c.getString(0), c.getString(4)) else c.getString(4)),
                 ))
             }
             out
@@ -1179,7 +1190,7 @@ object Chat {
         }
         return d.rawQuery(
             "SELECT m.id, m.peer, m.dir, m.body, m.ts, m.status, m.edited, m.deleted, m.reply_to, " +
-                "q.body, q.dir, q.deleted, m.media, m.mstate, q.media, m.pos, m.sender, q.sender FROM (" +
+                "q.body, q.dir, q.deleted, m.media, m.mstate, q.media, m.pos, m.sender, q.sender, m.fx, q.fx FROM (" +
                 "SELECT * FROM messages WHERE $where ORDER BY pos DESC LIMIT $n" +
                 ") m LEFT JOIN messages q ON q.id = m.reply_to ORDER BY m.pos ASC",
             args.toTypedArray(),
@@ -1199,6 +1210,7 @@ object Chat {
                 base["edited"] = c.getInt(6) == 1
                 base["deleted"] = c.getInt(7) == 1
                 base["pos"] = c.getDouble(15)
+                base["ink"] = c.getInt(18) == FX_INK
                 if (!c.isNull(8)) {
                     base["reply_to"] = c.getString(8)
                     // الرسالة الأصلية ممكن تكون انمسحت من عندي
@@ -1206,7 +1218,7 @@ object Chat {
                     if (!c.isNull(9)) {
                         val qBody = c.getString(9).take(200)
                         val qKind = if (c.isNull(14)) null else JSONObject(c.getString(14)).optString("k")
-                        base["reply_body"] = if (c.getInt(11) == 1) "" else qBody.ifEmpty { mediaLabel(qKind) }
+                        base["reply_body"] = if (c.getInt(11) == 1) "" else if (c.getInt(19) == FX_INK) INK_LABEL else qBody.ifEmpty { mediaLabel(qKind) }
                         base["reply_kind"] = qKind
                         base["reply_mine"] = c.getInt(10) == MINE
                         base["reply_deleted"] = c.getInt(11) == 1
@@ -1241,7 +1253,7 @@ object Chat {
         val d = db(ctx)
         val group = Groups.isGroup(peer)
         val lines = d.rawQuery(
-            "SELECT body, media, sender FROM (SELECT body, media, sender, pos FROM messages WHERE peer = ? AND dir = $IN AND status = 0 AND deleted = 0 " +
+            "SELECT body, media, sender, fx FROM (SELECT body, media, sender, fx, pos FROM messages WHERE peer = ? AND dir = $IN AND status = 0 AND deleted = 0 " +
                 "ORDER BY pos DESC LIMIT ${limit.coerceIn(1, 20)}) ORDER BY pos ASC",
             arrayOf(peer),
         ).use { c ->
@@ -1249,7 +1261,7 @@ object Chat {
             while (c.moveToNext()) {
                 val body = c.getString(0)
                 val line = if (c.isNull(1)) {
-                    body
+                    if (c.getInt(3) == FX_INK) INK_LABEL else body
                 } else {
                     val mj = JSONObject(c.getString(1))
                     val label = if (mj.optBoolean("w")) "📻 لاسلكي" else mediaLabel(mj.optString("k"))

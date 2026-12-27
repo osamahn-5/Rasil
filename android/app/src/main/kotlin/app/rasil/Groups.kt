@@ -867,6 +867,7 @@ object Groups {
                     put("status", if (open) 1 else 0)
                     put("pos", pos)
                     if (replyTo != null) put("reply_to", replyTo)
+                    if (media == null) put("fx", Chat.fxOf(m.optInt("fx")))
                     if (media != null) {
                         put("media", media.toString())
                         put("mstate", Chat.M_REMOTE)

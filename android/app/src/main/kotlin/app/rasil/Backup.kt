@@ -378,12 +378,15 @@ object Backup {
             if (!idRe.matches(id) || peer !in peers || dir !in Chat.IN..Chat.SYSTEM || o.optLong("expires") != 0L) return
             val md = str(o, "media", 40_000)?.let { Chat.parseMedia(JSONObject(it)) }
             val body = o.optString("body").take(Chat.MAX_TEXT)
+            // لعبة: حالتها لازم تكون قانونية (المحذوفة نصها فاضي)
+            val game = md == null && o.optInt("fx") == Chat.FX_GAME && o.optInt("deleted") != 1
+            val gameBody = if (game) Games.clean(body) ?: return else null
             val v = ContentValues().apply {
                 put("id", id)
                 put("peer", peer)
                 put("dir", dir)
                 put("c", o.optLong("c"))
-                put("body", if (dir == Chat.SYSTEM && oldMe.isNotEmpty()) body.replace("⟦$oldMe⟧", "⟦$me⟧") else body)
+                put("body", if (gameBody != null) gameBody else if (dir == Chat.SYSTEM && oldMe.isNotEmpty()) body.replace("⟦$oldMe⟧", "⟦$me⟧") else body)
                 put("ts", o.optLong("ts"))
                 put(
                     "status",
@@ -399,7 +402,7 @@ object Backup {
                 put("deleted", if (o.optInt("deleted") == 1) 1 else 0)
                 str(o, "reply_to", 80)?.takeIf { idRe.matches(it) }?.let { put("reply_to", it) }
                 str(o, "sender", 40)?.takeIf { Chat.uuidRe.matches(it) }?.let { put("sender", who(it)) }
-                put("fx", if (md == null) Chat.fxOf(o.optInt("fx")) else 0)
+                put("fx", if (game) Chat.FX_GAME else if (md == null) Chat.fxOf(o.optInt("fx")) else 0)
                 if (md != null) {
                     put("media", md.toString())
                     // لسا ما نزلت من السيرفر: ممكن تكون لسا هنيك. غير هيك ناطرة ملفها من النسخة

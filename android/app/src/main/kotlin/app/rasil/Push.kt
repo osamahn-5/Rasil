@@ -222,6 +222,7 @@ object Push {
         // ١. الاستلام
         val newFrom = LinkedHashSet<String>()
         val touched = LinkedHashSet<String>()
+        val turns = LinkedHashMap<String, String>()
         var ack = listOf<String>()
         var rounds = 0
         val groupsToPull = LinkedHashSet<String>()
@@ -251,6 +252,8 @@ object Push {
                     "text" -> newFrom.add(from)
                     // انحذفت أو انعدّلت: منحدّث إشعاره (بلا صوت)
                     "delete", "edit" -> touched.add(from)
+                    // المرحلة ٧: لعب الطرف التاني
+                    "turn" -> turns[from] = res["text"] as? String ?: ""
                     // مفتاح مجموعة وصل وفتح رسائل كانت ناطرة
                     "gkey" -> if (((res["opened"] as? Number)?.toInt() ?: 0) > 0) (res["peer"] as? String)?.let { newFrom.add(it) }
                 }
@@ -351,9 +354,11 @@ object Push {
             }
         }
 
-        if (newFrom.isEmpty() && touched.isEmpty()) return
+        if (newFrom.isEmpty() && touched.isEmpty() && turns.isEmpty()) return
         onChanged?.invoke()
         if (!visible) {
+            // رسالة جديدة منه كمان: إشعارها بيكفي
+            for ((peer, text) in turns) if (peer !in newFrom) simple(ctx, peer, Chat.titleOf(ctx, peer), text)
             for (peer in newFrom) show(ctx, peer, alert = true)
             for (peer in touched) if (peer !in newFrom) show(ctx, peer, alert = false)
         }

@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart' show Uint8List;
 import 'package:flutter/services.dart';
 
+import 'xo_game.dart';
+
 import '../data/session.dart';
 import 'server_check.dart' show kServerUrl;
 
@@ -36,6 +38,7 @@ class ChatMsg {
     this.sender,
     this.senderName,
     this.ink = false,
+    this.game,
   });
 
   factory ChatMsg.from(Map<Object?, Object?> m) {
@@ -55,6 +58,7 @@ class ChatMsg {
       sender: m['sender'] as String?,
       senderName: m['sender_name'] as String?,
       ink: m['ink'] == true,
+      game: XoGame.parse(m['game']),
       reply: replyTo == null
           ? null
           : ReplyRef(
@@ -75,6 +79,9 @@ class ChatMsg {
 
   /// المرحلة ٧: حبر سري (النص مغطّى لحتى ينلمس).
   final bool ink;
+
+  /// المرحلة ٧.٢: لعبة إكس أو (وقتها text = اسمها بس).
+  final XoGame? game;
 
   final String id;
   final bool mine;
@@ -106,7 +113,7 @@ class ChatMsg {
       DateTime.now().difference(time) < const Duration(hours: 24);
 
   /// التعديل للنصوص بس (الوسائط بتنحذف وبتنبعت من جديد).
-  bool get textEditable => editable && media == null;
+  bool get textEditable => editable && media == null && game == null;
 }
 
 /// نوع الوسائط.
@@ -481,6 +488,12 @@ class ChatStore {
 
   static Future<bool> deleteForAll(String peer, String id) async =>
       await _call<bool>('deleteForAll', {'peer': peer, 'id': id}) ?? false;
+
+  /// المرحلة ٧.٢: لعبة إكس أو جديدة. بيرجّع رقمها (null = ما زبط).
+  static Future<String?> gameStart(String peer) => _call<String>('gameStart', {'peer': peer});
+
+  static Future<bool> gamePlay(String peer, String id, int cell) async =>
+      await _call<bool>('gamePlay', {'peer': peer, 'id': id, 'cell': cell}) ?? false;
 
   static Future<bool> deleteForMe(String peer, String id) async =>
       await _call<bool>('deleteForMe', {'peer': peer, 'id': id}) ?? false;

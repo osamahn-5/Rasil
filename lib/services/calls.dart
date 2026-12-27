@@ -11,6 +11,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import '../data/session.dart';
 import 'connection.dart';
 import 'group_calls.dart';
+import 'live_link.dart';
 import 'server_check.dart' show kServerUrl;
 
 /// مفتاح التنقل العام (لنفتح شاشة المكالمة من أي مكان).
@@ -217,6 +218,11 @@ class CallService {
       if (end) 'end': true,
     });
   }
+
+  /// المرحلة ٧.٣: القناة المباشرة بتستعمل نفس الظرف والحدود ونفس خوادم الشبكة.
+  Future<bool> sendSignal(String peer, Map<String, Object?> sig, {bool ring = false}) => _send(peer, sig, ring: ring);
+
+  Future<List<Map<String, dynamic>>> iceServers() => _iceServers();
 
   Future<List<Map<String, dynamic>>> _iceServers() async {
     final cached = _ice;
@@ -642,6 +648,8 @@ class CallService {
 
   Future<void> onSignal(String from, Map<String, dynamic> sig, {String? title, bool accept = false}) async {
     final k = sig['k'];
+    // المرحلة ٧.٣: سبورة أو مشاهدة، مش مكالمة (ما بترن)
+    if (k == 'live') return LiveLink.onSignal(from, sig);
     final cid = sig['cid'];
     if (cid is! String) return;
     final s = state.value;
@@ -713,6 +721,7 @@ class CallService {
 
   /// السيرفر رفض الإشارة (مثلاً مش من جهات اتصاله).
   void onError(String to, String error) {
+    LiveLink.onError(to);
     final s = state.value;
     if (s == null || s.peer != to) return;
     _finish(error == 'not_contact' ? 'يمكنك الاتصال بجهات اتصالك فقط' : 'تعذّر الاتصال');

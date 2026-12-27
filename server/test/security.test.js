@@ -320,7 +320,7 @@ describe('الاتصال', () => {
     const a = await newAccount();
     const s = await connect(a);
     const ready = await s.wait((f) => f.t === 'ready');
-    expect(ready.app).toMatchObject({ min: 0, latest: 16 });
+    expect(ready.app).toMatchObject({ min: 0, latest: 17 });
     s.close();
   });
 

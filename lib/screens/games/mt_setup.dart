@@ -18,8 +18,6 @@ Future<({String? id, String error})> openMt(String peer,
     // السبب بيوصل بالتفاصيل
     final error = switch ('${e.details ?? e.code}') {
       'big_group' => mtBigGroup,
-      'too_many' => 'لديك جولات مفتوحة في هذه المجموعة. أنهِ إحداها أولاً.',
-      'not_member' => 'لم تعد عضواً في هذه المجموعة.',
       'too_many' => 'لديك جولات مفتوحة لم تبدأ بعد. ابدأ إحداها أو أنهها أولاً.',
       'not_member' => 'لم تعد عضواً في هذه المجموعة.',
       _ => null,

@@ -7,6 +7,7 @@ import 'chat_store.dart';
 import 'calls.dart';
 import 'connection.dart';
 import 'groups.dart';
+import 'live_link.dart';
 import 'media_service.dart';
 import 'push.dart';
 
@@ -276,6 +277,7 @@ class Messenger with WidgetsBindingObserver {
   }
 
   Future<void> setBlocked(String peer, bool blocked) async {
+    if (blocked) LiveLink.dropPeer(peer);
     await ChatStore.setBlocked(peer, blocked);
     peersChanged();
     _changed();

@@ -384,6 +384,7 @@ object Push {
 
     private const val CALL_CHANNEL = "calls"
     private const val CALL_NOTIFY_ID = 7_000_001
+    private const val LIVE_NOTIFY_ID = 7_000_003
     private const val RING_MS = 45_000L
 
     /** إشارة مكالمة وصلت بالخلفية وفلاتر شغّالة (مثلاً المتصل لغى): منوصّلها إلها. */
@@ -398,6 +399,39 @@ object Push {
         val p = pendingCall ?: return null
         pendingCall = null
         return if (System.currentTimeMillis() - p.second < RING_MS) p.first else null
+    }
+
+    /** المرحلة ٧.٣: آخر دعوة سبورة أو مشاهدة وصلت بالخلفية (فلاتر بتاخدها لما تفتح). */
+    @Volatile
+    private var pendingLive: Pair<String, Long>? = null
+
+    /** الدعوة وعمرها بالميلي ثانية، أو null إذا خلصت. */
+    fun takePendingLive(ctx: Context): Pair<String, Long>? {
+        val p = pendingLive ?: return null
+        pendingLive = null
+        try {
+            ctx.getSystemService(NotificationManager::class.java)?.cancel(LIVE_NOTIFY_ID)
+        } catch (_: Exception) {
+        }
+        val age = System.currentTimeMillis() - p.second
+        return if (age in 0 until RING_MS) p.first to age else null
+    }
+
+    /** دعوة: إشعار عادي (بلا رنين ولا شاشة كاملة)، وبيختفي لحاله مع نهاية الدعوة. */
+    private fun showLive(ctx: Context, from: String, sig: JSONObject) {
+        if (sig.optString("op") != "inv") return
+        val what = when (sig.optString("kind")) {
+            "board" -> "دعوة إلى السبورة المشتركة"
+            "watch" -> "دعوة إلى المشاهدة معاً"
+            else -> return
+        }
+        pendingLive = JSONObject().put("from", from).put("sig", sig).toString() to System.currentTimeMillis()
+        val name = try {
+            Chat.titleOf(ctx, from)
+        } catch (_: Exception) {
+            "رَسيل"
+        }
+        simple(ctx, from, name, what, LIVE_NOTIFY_ID, RING_MS)
     }
 
     private fun createCallChannel(ctx: Context) {
@@ -467,6 +501,10 @@ object Push {
                 } catch (_: Exception) {
                 }
             }
+            return
+        }
+        if (sig.optString("k") == "live") {
+            showLive(ctx, from, sig)
             return
         }
         if (sig.optString("k") != "offer") return
@@ -576,7 +614,7 @@ object Push {
     }
 
     /** الدفعة ٦: إشعار بسيط لمحادثة (مكالمة جماعية بلّشت، انضفت لمجموعة). */
-    private fun simple(ctx: Context, peer: String, title: String, text: String) {
+    private fun simple(ctx: Context, peer: String, title: String, text: String, notifyId: Int = peer.hashCode(), timeout: Long = 0) {
         if (visible) return
         if (Build.VERSION.SDK_INT >= 33 &&
             ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -613,9 +651,10 @@ object Push {
             .setPublicVersion(public)
             .setWhen(System.currentTimeMillis())
             .setShowWhen(true)
+            .apply { if (timeout > 0 && Build.VERSION.SDK_INT >= 26) setTimeoutAfter(timeout) }
             .build()
         try {
-            ctx.getSystemService(NotificationManager::class.java)?.notify(peer.hashCode(), n)
+            ctx.getSystemService(NotificationManager::class.java)?.notify(notifyId, n)
         } catch (_: SecurityException) {
         }
     }

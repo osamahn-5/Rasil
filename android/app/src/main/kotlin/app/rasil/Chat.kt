@@ -91,10 +91,17 @@ object Chat {
     /** لعبة (Games.kt): body فيه حالتها، فما منعرضه كنص أبداً. */
     const val FX_GAME = 2
 
+    /** لعبة «متخفّي» بمجموعة (Mutakhaffi.kt): متل [FX_GAME]، body فيه حالتها. */
+    const val FX_MT = 3
+
+    /** رسائل ثنائية بتخص مجموعة (مفاتيح وأدوار لعبة): بتروح لأعضاء ممكن ما يكونوا جهات اتصال. */
+    internal val GROUP_KINDS = setOf("gk", "gkr", "gr", "grr")
+
     /** نص بديل للرسائل يلي ما لازم يطلع body تبعها (null = عادية). */
     private fun fxLabel(fx: Int): String? = when (fx) {
         FX_INK -> INK_LABEL
         FX_GAME -> Games.LABEL
+        FX_MT -> Mutakhaffi.LABEL
         else -> null
     }
 
@@ -149,6 +156,7 @@ object Chat {
         // المرحلة ٧: مؤثر الرسالة (FX_INK = حبر سري)
         addColumn(d, "messages", "fx", "INTEGER NOT NULL DEFAULT 0")
         Groups.createTables(d)
+        Mutakhaffi.createTables(d)
         repairOrder(d)
     }
 
@@ -215,6 +223,7 @@ object Chat {
         VaultStore.clear(d)
         for (t in listOf("contacts", "messages", "outbox", "failed_in")) d.execSQL("DELETE FROM $t")
         Groups.clear(d)
+        Mutakhaffi.clear(d)
     }
 
     // ───────────── أدوات ─────────────
@@ -573,7 +582,7 @@ object Chat {
         return tx(d) {
             if (!myEditable(d, peer, id)) return@tx false
             if (mediaOf(d, id) != null) return@tx false // الوسائط ما بتنعدّل
-            if (d.rawQuery("SELECT 1 FROM messages WHERE id = ? AND fx = $FX_GAME", arrayOf(id)).use { it.moveToFirst() }) return@tx false
+            if (d.rawQuery("SELECT 1 FROM messages WHERE id = ? AND fx IN ($FX_GAME, $FX_MT)", arrayOf(id)).use { it.moveToFirst() }) return@tx false
             d.execSQL("UPDATE messages SET body = ?, edited = 1 WHERE id = ?", arrayOf<Any>(body, id))
             if (unsentRow(d, id)) {
                 // لسا ما انبعتت: منبعتها معدّلة من الأساس
@@ -617,6 +626,7 @@ object Chat {
             } else {
                 queue(d, UUID.randomUUID().toString(), peer, "x", JSONObject().put("k", "x").put("id", id))
             }
+            Mutakhaffi.drop(d, id)
             true
         }
     }
@@ -628,6 +638,7 @@ object Chat {
         return tx(d) {
             // إذا رسالتي لسا ما طلعت: منلغي إرسالها كمان
             if (unsentRow(d, id)) d.delete("outbox", "id = ? AND peer = ?", arrayOf(id, peer))
+            if (Groups.isGroup(peer)) Mutakhaffi.forget(d, peer, id)
             mediaOf(d, id)?.let { dropMediaFile(it) }
             val n = d.delete("messages", "id = ? AND peer = ?", arrayOf(id, peer))
             recountUnread(d, peer)
@@ -728,6 +739,12 @@ object Chat {
     @Synchronized
     fun nextOutgoing(ctx: Context, skipGroups: Boolean = false): Map<String, Any?>? {
         val d = db(ctx)
+        // صاحب جولة متخفّي: إذا في كشف أو كلمة لازم تنبعت، بتنحط بالدور هلأ
+        try {
+            tx(d) { Mutakhaffi.tick(d, ctx = ctx) }
+        } catch (_: Exception) {
+            // لعبة خربانة ما لازم توقّف الرسائل
+        }
         repeat(64) {
             val r = nextOne(d, skipGroups)
             if (r == null || r["retry"] != true) return r
@@ -758,7 +775,7 @@ object Chat {
                     if (c.moveToFirst() && !c.isNull(0)) c.getString(0) else null
                 }
                 // مفتاح مجموعة لعضو ما في معه جلسة: فلاتر بتجيب مفاتيح كل الناقصين دفعة وحدة
-                val g = if (kind == "gk" || kind == "gkr") {
+                val g = if (kind in GROUP_KINDS) {
                     try {
                         JSONObject(content).optString("g").takeIf { Groups.isGroup(it) }
                     } catch (_: Exception) {
@@ -792,6 +809,7 @@ object Chat {
                 if (c.moveToFirst() && c.getString(1) == "gk") Groups.keySent(d, c.getString(0), c.getString(2))
             }
             if (seq > 0) Groups.placeMine(d, id, seq)
+            Mutakhaffi.sent(d, id, seq)
             d.delete("outbox", "id = ?", arrayOf(id))
             d.execSQL("UPDATE messages SET status = MAX(status, $SENT) WHERE id = ? AND dir = $MINE", arrayOf<Any>(id))
         }
@@ -808,6 +826,7 @@ object Chat {
             }
             d.delete("outbox", "id = ?", arrayOf(id))
             d.execSQL("UPDATE messages SET status = $FAILED WHERE id = ? AND dir = $MINE AND status = $PENDING", arrayOf<Any>(id))
+            Mutakhaffi.failed(d, id)
         }
     }
 
@@ -885,6 +904,9 @@ object Chat {
             // الدفعة ٦: مفتاح مرسل لمجموعة، أو طلب مفتاحي (ما بيعملوا محادثة)
             "gk" -> return Groups.onSenderKey(d, from, m, openPeer)
             "gkr" -> return Groups.onKeyRequest(d, from, m)
+            // ٧.٢ب: دوري السري بلعبة متخفّي، أو لاعب عم يطلب دوره
+            "gr" -> return Mutakhaffi.onRole(d, from, m)
+            "grr" -> return Mutakhaffi.onRoleRequest(d, from, m)
             "g" -> return Games.onGame(d, from, id, m, openPeer)
             "t", "m" -> {
                 val text = m.optString("x").take(MAX_TEXT)
@@ -955,7 +977,7 @@ object Chat {
                 if (!uuidRe.matches(target) || text.isEmpty()) return mapOf("kind" to "ignored", "peer" to from)
                 val since = System.currentTimeMillis() - EDIT_WINDOW_MS - EDIT_GRACE_MS
                 d.execSQL(
-                    "UPDATE messages SET body = ?, edited = 1 WHERE id = ? AND peer = ? AND dir = $IN AND deleted = 0 AND fx != $FX_GAME AND ts >= ?",
+                    "UPDATE messages SET body = ?, edited = 1 WHERE id = ? AND peer = ? AND dir = $IN AND deleted = 0 AND fx NOT IN ($FX_GAME, $FX_MT) AND ts >= ?",
                     arrayOf<Any>(text, target, from, since),
                 )
                 return mapOf("kind" to "edit", "peer" to from, "ids" to listOf(target))
@@ -1004,7 +1026,7 @@ object Chat {
                 for (i in 0 until minOf(ids.length(), 400)) {
                     val mid = ids.getString(i)
                     d.rawQuery(
-                        "SELECT c, body, ts, reply_to, media, mstate, expires, fx FROM messages WHERE id = ? AND peer = ? AND dir = $MINE AND deleted = 0 AND fx != $FX_GAME",
+                        "SELECT c, body, ts, reply_to, media, mstate, expires, fx FROM messages WHERE id = ? AND peer = ? AND dir = $MINE AND deleted = 0 AND fx NOT IN ($FX_GAME, $FX_MT)",
                         arrayOf(mid, from),
                     ).use { c ->
                         if (c.moveToFirst()) {
@@ -1227,6 +1249,10 @@ object Chat {
                 if (c.getInt(18) == FX_GAME && c.getInt(7) == 0) {
                     base["game"] = c.getString(3)
                     base["body"] = Games.LABEL
+                }
+                if (c.getInt(18) == FX_MT && c.getInt(7) == 0) {
+                    base["mt"] = Mutakhaffi.render(d, peer, c.getString(3))
+                    base["body"] = Mutakhaffi.LABEL
                 }
                 if (!c.isNull(8)) {
                     base["reply_to"] = c.getString(8)
@@ -1652,6 +1678,7 @@ object Chat {
             for ((id, _, _) in rows) {
                 d.delete("messages", "id = ?", arrayOf(id))
                 d.delete("outbox", "id = ?", arrayOf(id))
+                Mutakhaffi.drop(d, id)
             }
             for (p in peers) recountUnread(d, p)
         }

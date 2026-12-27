@@ -94,3 +94,11 @@ Future<({String name, int build})?> appVersion() async {
     return null;
   }
 }
+
+/// منع لقطة الشاشة مؤقتاً (الدور السري بلعبة متخفّي). ما بيغيّر إعداد المستخدم [setSecure]:
+/// Kotlin بيشغّل العلم إذا [on]، وإلا بيرجع لإعداده. إذا الأمر مش موجود ما بيصير شي.
+Future<void> secureWindow(bool on) async {
+  try {
+    await _channel.invokeMethod<bool>('secureWindow', {'on': on});
+  } catch (_) {}
+}

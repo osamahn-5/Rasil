@@ -189,7 +189,8 @@ class RasilButton extends StatelessWidget {
                     const SizedBox(width: 8),
                   ],
                   Flexible(
-                    child: Text(label, style: text, maxLines: 1),
+                    // خط الموبايل كبير أو الشاشة ضيقة: النص بيصغر بدل ما ينقص
+                    child: FittedBox(fit: BoxFit.scaleDown, child: Text(label, style: text, maxLines: 1)),
                   ),
                 ],
               ),

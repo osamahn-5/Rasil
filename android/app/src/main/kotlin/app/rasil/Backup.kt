@@ -137,6 +137,8 @@ object Backup {
                 dump(d, zip, "group_members", "members.jsonl", "1") { it.remove("keysent") }
                 dump(d, zip, "messages", "messages.jsonl", "expires = 0") { o ->
                     messages++
+                    // لعبة متخفّي شغّالة: بتنحفظ منتهية، بلا دوري ولا الكلمة
+                    if (o.optInt("fx") == Chat.FX_MT && o.optInt("deleted") != 1) o.put("body", Mutakhaffi.export(o.optString("body")))
                     val md = o.optString("media")
                     if (withMedia && md.isNotEmpty()) mids.add(JSONObject(md).optString("mid"))
                 }
@@ -380,7 +382,10 @@ object Backup {
             val body = o.optString("body").take(Chat.MAX_TEXT)
             // لعبة: حالتها لازم تكون قانونية (المحذوفة نصها فاضي)
             val game = md == null && o.optInt("fx") == Chat.FX_GAME && o.optInt("deleted") != 1
-            val gameBody = if (game) Games.clean(body) ?: return else null
+            // متخفّي: بس بمجموعة، ومنبني بطاقتها من جديد (body أطول من نص عادي)
+            val mt = md == null && o.optInt("fx") == Chat.FX_MT && o.optInt("deleted") != 1
+            if (mt && !Groups.isGroup(peer)) return
+            val gameBody = if (game) Games.clean(body) ?: return else if (mt) Mutakhaffi.clean(o.optString("body"), me, this::who) else null
             val v = ContentValues().apply {
                 put("id", id)
                 put("peer", peer)
@@ -402,7 +407,7 @@ object Backup {
                 put("deleted", if (o.optInt("deleted") == 1) 1 else 0)
                 str(o, "reply_to", 80)?.takeIf { idRe.matches(it) }?.let { put("reply_to", it) }
                 str(o, "sender", 40)?.takeIf { Chat.uuidRe.matches(it) }?.let { put("sender", who(it)) }
-                put("fx", if (game) Chat.FX_GAME else if (md == null) Chat.fxOf(o.optInt("fx")) else 0)
+                put("fx", if (game) Chat.FX_GAME else if (mt) Chat.FX_MT else if (md == null) Chat.fxOf(o.optInt("fx")) else 0)
                 if (md != null) {
                     put("media", md.toString())
                     // لسا ما نزلت من السيرفر: ممكن تكون لسا هنيك. غير هيك ناطرة ملفها من النسخة

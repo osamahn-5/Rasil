@@ -223,6 +223,8 @@ object Push {
         val newFrom = LinkedHashSet<String>()
         val touched = LinkedHashSet<String>()
         val turns = LinkedHashMap<String, String>()
+        var played = false // حركة لعبة بلا إشعار: الشاشة لازم تتحدّث
+        val mtRounds = LinkedHashMap<String, String>() // مجموعة ← لعبة متخفّي فيها شي إلي
         var ack = listOf<String>()
         var rounds = 0
         val groupsToPull = LinkedHashSet<String>()
@@ -253,7 +255,10 @@ object Push {
                     // انحذفت أو انعدّلت: منحدّث إشعاره (بلا صوت)
                     "delete", "edit" -> touched.add(from)
                     // المرحلة ٧: لعب الطرف التاني
-                    "turn" -> turns[from] = res["text"] as? String ?: ""
+                    "turn" -> {
+                        played = true
+                        (res["text"] as? String)?.let { turns[from] = it }
+                    }
                     // مفتاح مجموعة وصل وفتح رسائل كانت ناطرة
                     "gkey" -> if (((res["opened"] as? Number)?.toInt() ?: 0) > 0) (res["peer"] as? String)?.let { newFrom.add(it) }
                 }
@@ -291,6 +296,10 @@ object Push {
                     when (res["kind"]) {
                         "text" -> newFrom.add(g)
                         "delete", "edit" -> touched.add(g)
+                        "turn" -> {
+                            played = true
+                            if (res["text"] != null) ((res["ids"] as? List<*>)?.firstOrNull() as? String)?.let { mtRounds[g] = it }
+                        }
                         "joined" -> simple(ctx, g, "رَسيل", "أُضفتَ إلى مجموعة «${Chat.titleOf(ctx, g)}».")
                         "gcall" -> {
                             val at = (res["at"] as? Number)?.toLong() ?: 0L
@@ -354,7 +363,14 @@ object Push {
             }
         }
 
-        if (newFrom.isEmpty() && touched.isEmpty() && turns.isEmpty()) return
+        // متخفّي: النص حسب آخر حالة (ممكن دوري مرق بنفس السحبة)
+        for ((g, game) in mtRounds) {
+            try {
+                Mutakhaffi.notice(ctx, g, game)?.let { turns[g] = it }
+            } catch (_: Exception) {
+            }
+        }
+        if (newFrom.isEmpty() && touched.isEmpty() && turns.isEmpty() && !played) return
         onChanged?.invoke()
         if (!visible) {
             // رسالة جديدة منه كمان: إشعارها بيكفي

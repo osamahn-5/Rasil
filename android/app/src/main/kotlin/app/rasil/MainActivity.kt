@@ -560,6 +560,25 @@ class MainActivity : FlutterActivity() {
                                 call.argument<String>("id") ?: "",
                                 call.argument<Int>("cell") ?: -1,
                             )
+                            // المرحلة ٧.٢ب: متخفّي (بالمجموعات)
+                            "mtNew" -> Mutakhaffi.start(
+                                ctx,
+                                call.argument<String>("peer") ?: "",
+                                call.argument<List<Any?>>("cats")?.filterIsInstance<String>() ?: emptyList(),
+                                call.argument<Int>("laps") ?: 2,
+                                call.argument<Boolean>("hint") ?: true,
+                            )
+                            "mtAct" -> Mutakhaffi.act(
+                                ctx,
+                                call.argument<String>("peer") ?: "",
+                                call.argument<String>("id") ?: "",
+                                call.argument<String>("act") ?: "",
+                                call.argument<Int>("i") ?: -1,
+                                call.argument<String>("text") ?: "",
+                                call.argument<List<Any?>>("nums")?.mapNotNull { (it as? Number)?.toInt() } ?: emptyList(),
+                                call.argument<String>("p") ?: "",
+                                call.argument<Int>("k") ?: 0,
+                            )
                             // الدفعة ١
                             "editMessage" -> Chat.editMessage(
                                 ctx,
@@ -1150,6 +1169,14 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                     // «منع لقطات الشاشة»: بيتطبّق فوراً وبينحفظ (بيرجع بكل فتحة)
+                    // مؤقت (الدور السري بمتخفّي): ما بيغيّر إعداد المستخدم
+                    "secureWindow" -> {
+                        applySecure(
+                            call.argument<Boolean>("on") == true ||
+                                getSharedPreferences("ui", MODE_PRIVATE).getBoolean("secure", false),
+                        )
+                        result.success(true)
+                    }
                     "setSecure" -> {
                         val on = call.argument<Boolean>("on") ?: false
                         getSharedPreferences("ui", MODE_PRIVATE).edit().putBoolean("secure", on).apply()

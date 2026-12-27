@@ -9,10 +9,14 @@ import '../../services/group_calls.dart';
 import '../../services/groups.dart';
 import '../../services/media_service.dart';
 import '../../services/messenger.dart';
+import '../../services/mt_game.dart';
 import '../../theme/rasil_palette.dart';
 import '../../theme/rasil_widgets.dart';
 import '../../widgets/common.dart';
 import '../../widgets/disappearing.dart';
+import '../games/mt_card.dart';
+import '../games/mt_screen.dart';
+import '../games/mt_setup.dart';
 import '../group/group_info_screen.dart';
 import 'ink_text.dart';
 import 'xo_card.dart';
@@ -312,7 +316,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (!m.deleted && !blocked && _accepted) item('reply', 'رد', Icons.reply_rounded),
-                if (!m.deleted && m.text.isNotEmpty && m.game == null && (m.mine || !m.ink)) item('copy', 'نسخ', Icons.copy_rounded),
+                if (!m.deleted && m.text.isNotEmpty && !m.isGame && (m.mine || !m.ink)) item('copy', 'نسخ', Icons.copy_rounded),
                 if (m.textEditable) item('edit', 'تعديل', Icons.edit_outlined),
                 if (!m.deleted &&
                     m.media != null &&
@@ -499,10 +503,51 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         builder: (_) => XoSheet(peer: widget.peer, id: id, peerTitle: _title),
       );
 
+  // ───── المرحلة ٧.٢ب: متخفّي (بالمجموعات) ─────
+
+  bool _mtBusy = false;
+
+  Future<void> _newMt() async {
+    // نفس فحص الخزنة، بس قبل ما يتعب ويختار
+    if ((_group?.members.length ?? 0) > MtGame.maxGroup) {
+      showRasilSnack(context, mtBigGroup);
+      return;
+    }
+    final id = await showMtSetup(context, widget.peer);
+    if (id == null || !mounted) return;
+    _toBottom();
+    await MtScreen.open(context, widget.peer, id);
+  }
+
+  Future<void> _joinMt(String id) async {
+    if (_mtBusy) return;
+    _mtBusy = true;
+    var ok = false;
+    try {
+      ok = await Messenger.instance.mtAct(widget.peer, id, 'join');
+    } catch (_) {}
+    _mtBusy = false;
+    if (!mounted) return;
+    if (!ok) showRasilSnack(context, 'تعذّر الانضمام. ربما بدأت الجولة أو اكتمل العدد.');
+    await MtScreen.open(context, widget.peer, id);
+  }
+
+  /// آخر لعبة متخفّي إذا كانت ناطرتني (الأقدم منها ما منذكّر فيها).
+  ChatMsg? get _mtWaiting {
+    if (!_isGroup) return null;
+    for (final m in _messages.reversed) {
+      if (m.mt != null && !m.deleted) return m.mt!.move == null ? null : m;
+    }
+    return null;
+  }
+
   Future<void> _attach() async {
     final choice = await showModalBottomSheet<String>(
       context: context,
       backgroundColor: Colors.white,
+      // القائمة طوّلت: بتطلع كلها، وبالشاشات القصيرة بتنسحب
+      isScrollControlled: true,
+      useSafeArea: true,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
       builder: (ctx) {
         Widget item(String key, String label, IconData icon) => ListTile(
@@ -511,7 +556,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               onTap: () => Navigator.of(ctx).pop(key),
             );
         return SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.symmetric(vertical: 10),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -523,6 +568,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 item('file', 'مستند أو ملف', Icons.insert_drive_file_outlined),
                 if (_editing == null) item('ink', 'رسالة بالحبر السري', Icons.auto_awesome_rounded),
                 if (!_isGroup) item('xo', 'لعبة إكس أو', Icons.grid_3x3_rounded),
+                if (_isGroup) item('mt', 'لعبة متخفّي', Icons.theater_comedy_rounded),
               ],
             ),
           ),
@@ -532,6 +578,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (choice == null || !mounted) return;
     if (choice == 'xo') {
       await _newGame();
+      return;
+    }
+    if (choice == 'mt') {
+      await _newMt();
       return;
     }
     if (choice == 'ink') {
@@ -867,6 +917,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             _walkieBar(t)
           else ...[
             if (_gameWaiting case final g?) XoTurnBar(onTap: () => _openGame(g.id)),
+            if (_mtWaiting case final m?)
+              MtTurnBar(game: m.mt!, onTap: () => MtScreen.open(context, widget.peer, m.id)),
             if (_ink && _editing == null) _InkBar(onClose: () => setState(() => _ink = false)),
             if (_reply != null || _editing != null)
               _ComposeBanner(
@@ -1107,6 +1159,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             onLongPress: () => _actions(m),
             onPlay: _accepted && m.game != null ? (cell) => Messenger.instance.gamePlay(widget.peer, m.id, cell) : null,
             onAgain: _accepted && m.id == _lastGame?.id ? _newGame : null,
+            onMtOpen: m.mt == null ? null : () => MtScreen.open(context, widget.peer, m.id),
+            onMtJoin: m.mt == null || !(_group?.active ?? false) ? null : () => _joinMt(m.id),
           );
     if (!newDay) return body;
     return Column(
@@ -1231,11 +1285,17 @@ class _Bubble extends StatelessWidget {
     this.group = false,
     this.onPlay,
     this.onAgain,
+    this.onMtOpen,
+    this.onMtJoin,
   });
 
   /// المرحلة ٧.٢: لعبت بخانة / جولة جديدة (بآخر لعبة بس).
   final ValueChanged<int>? onPlay;
   final VoidCallback? onAgain;
+
+  /// المرحلة ٧.٢ب: فتح جولة متخفّي / انضمام.
+  final VoidCallback? onMtOpen;
+  final VoidCallback? onMtJoin;
 
   final ChatMsg m;
   final String peerTitle;
@@ -1267,7 +1327,9 @@ class _Bubble extends StatelessWidget {
     final t = Theme.of(context).textTheme;
     // اللعبة: بطاقة فاتحة من الجهتين (الألوان لازم تبيّن)
     final game = m.deleted ? null : m.game;
-    final dark = m.mine && game == null;
+    final mt = m.deleted ? null : m.mt;
+    final card = game != null || mt != null;
+    final dark = m.mine && !card;
     final fg = dark ? Colors.white : RasilPalette.navy;
     final meta = t.bodySmall?.copyWith(
       color: dark ? Colors.white70 : RasilPalette.textSecondary,
@@ -1287,8 +1349,8 @@ class _Bubble extends StatelessWidget {
           constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.75),
           decoration: BoxDecoration(
             gradient: dark ? RasilPalette.sentGradient : null,
-            color: dark ? null : (game != null ? RasilPalette.creamTop : const Color(0xF2F1E6D6)),
-            border: game != null ? Border.all(color: RasilPalette.cardBorder) : null,
+            color: dark ? null : (card ? RasilPalette.creamTop : const Color(0xF2F1E6D6)),
+            border: card ? Border.all(color: RasilPalette.cardBorder) : null,
             borderRadius: BorderRadiusDirectional.only(
               topStart: const Radius.circular(20),
               topEnd: const Radius.circular(20),
@@ -1379,6 +1441,8 @@ class _Bubble extends StatelessWidget {
                 )
               else if (game != null)
                 XoCard(game: game, peerTitle: peerTitle, onPlay: onPlay, onAgain: onAgain)
+              else if (mt != null)
+                MtCard(game: mt, onOpen: onMtOpen, onJoin: onMtJoin)
               else if (m.ink && m.text.isNotEmpty)
                 InkText(
                   m.text,

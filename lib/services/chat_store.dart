@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart' show Uint8List;
 import 'package:flutter/services.dart';
 
+import 'mt_game.dart';
 import 'xo_game.dart';
 
 import '../data/session.dart';
@@ -39,6 +40,7 @@ class ChatMsg {
     this.senderName,
     this.ink = false,
     this.game,
+    this.mt,
   });
 
   factory ChatMsg.from(Map<Object?, Object?> m) {
@@ -59,6 +61,7 @@ class ChatMsg {
       senderName: m['sender_name'] as String?,
       ink: m['ink'] == true,
       game: XoGame.parse(m['game']),
+      mt: MtGame.parse(m['mt']),
       reply: replyTo == null
           ? null
           : ReplyRef(
@@ -82,6 +85,11 @@ class ChatMsg {
 
   /// المرحلة ٧.٢: لعبة إكس أو (وقتها text = اسمها بس).
   final XoGame? game;
+
+  /// المرحلة ٧.٢ب: لعبة متخفّي بالمجموعة.
+  final MtGame? mt;
+
+  bool get isGame => game != null || mt != null;
 
   final String id;
   final bool mine;
@@ -113,7 +121,7 @@ class ChatMsg {
       DateTime.now().difference(time) < const Duration(hours: 24);
 
   /// التعديل للنصوص بس (الوسائط بتنحذف وبتنبعت من جديد).
-  bool get textEditable => editable && media == null && game == null;
+  bool get textEditable => editable && media == null && !isGame;
 }
 
 /// نوع الوسائط.
@@ -494,6 +502,23 @@ class ChatStore {
 
   static Future<bool> gamePlay(String peer, String id, int cell) async =>
       await _call<bool>('gamePlay', {'peer': peer, 'id': id, 'cell': cell}) ?? false;
+
+  /// المرحلة ٧.٢ب: لعبة متخفّي جديدة بمجموعة. بيرجّع رقمها، أو بيرمي PlatformException(big_group).
+  static Future<String?> mtNew(String peer, {required List<String> cats, required int laps, required bool hint}) =>
+      _call<String>('mtNew', {'peer': peer, 'cats': cats, 'laps': laps, 'hint': hint});
+
+  /// حركة بلعبة متخفّي (join, leave, begin, ask, answer, done, openVote, vote, closeVote, guess, closeGuess, kick, end, role).
+  static Future<bool> mtAct(String peer, String id, String act,
+          {int? i, String? text, List<int>? nums, String? p, int? k}) async =>
+      await _call<bool>('mtAct', {
+        'peer': peer, 'id': id, 'act': act, //
+        if (i != null) 'i': i,
+        if (text != null) 'text': text,
+        if (nums != null) 'nums': nums,
+        if (p != null) 'p': p,
+        if (k != null) 'k': k,
+      }) ??
+      false;
 
   static Future<bool> deleteForMe(String peer, String id) async =>
       await _call<bool>('deleteForMe', {'peer': peer, 'id': id}) ?? false;

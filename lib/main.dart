@@ -6,6 +6,7 @@ import 'screens/auth/splash_screen.dart';
 import 'screens/auth/vault_error_screen.dart';
 import 'screens/call/call_screen.dart';
 import 'screens/home/home_shell.dart';
+import 'screens/live/live_invite_host.dart';
 import 'screens/call/group_call_screen.dart';
 import 'services/calls.dart';
 import 'services/group_calls.dart';
@@ -40,7 +41,10 @@ class RasilApp extends StatelessWidget {
       ],
       theme: RasilTheme.light(),
       // نسخة قديمة كتير (السيرفر قال): شاشة «يجب التحديث» فوق كل شي
-      builder: (context, child) => UpdateGate(child: child ?? const SizedBox.shrink()),
+      builder: (context, child) => UpdateGate(
+        // المرحلة ٧.٣: دعوة سبورة أو مشاهدة، فوق أي شاشة
+        child: LiveInviteHost(child: child ?? const SizedBox.shrink()),
+      ),
       // إذا مسجّل من قبل، منفوت عالمحادثات مباشرة
       // إذا الخزنة ما انفتحت: «أعد المحاولة» (مش تسجيل جديد بيمحي الهوية)
       home: AppSession.loadFailed

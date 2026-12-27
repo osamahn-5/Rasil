@@ -299,6 +299,9 @@ class MainActivity : FlutterActivity() {
     private var callActive = false
     private var callVideo = false
 
+    // المرحلة ٧.٤: مشغّل «مشاهدة معاً»
+    private var watch: WatchPlayer? = null
+
     private fun enterPip(): Boolean {
         if (Build.VERSION.SDK_INT < 26) return false
         return try {
@@ -391,6 +394,17 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val keep = android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        val w = WatchPlayer(
+            applicationContext,
+            flutterEngine.renderer,
+            worker,
+            // وقت المشاهدة: ممنوع لقطة الشاشة (متل VideoActivity)، وبعدها بيرجع إعداد المستخدم
+            { on -> applySecure(on || getSharedPreferences("ui", MODE_PRIVATE).getBoolean("secure", false)) },
+            { on -> if (on) window.addFlags(keep) else if (!callActive) window.clearFlags(keep) },
+        )
+        watch = w
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.rasil/watch").setMethodCallHandler(w)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.rasil/crypto")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -797,6 +811,11 @@ class MainActivity : FlutterActivity() {
                     val c = Push.takePendingCall()
                     result.success(if (c == null) null else mapOf("call" to c, "action" to (action ?: "open")))
                 }
+                // المرحلة ٧.٣: دعوة سبورة أو مشاهدة وصلت بالخلفية (مرة وحدة)
+                "pendingLive" -> {
+                    val p = Push.takePendingLive(applicationContext)
+                    result.success(if (p == null) null else mapOf("live" to p.first, "age" to p.second))
+                }
                 // فتح التطبيق من إشعار: أي محادثة لازم تنفتح (مرة وحدة)
                 "initialPeer" -> {
                     result.success(pendingPeer)
@@ -913,6 +932,15 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
                     "pip" -> result.success(enterPip())
+                    // المرحلة ٧.٣: صورة السبورة (PNG من فلاتر) ← نفس تجهيز أي صورة من المعرض
+                    "prepPng" -> worker.execute {
+                        val out = try {
+                            Media.preparePng(ctx, call.argument<ByteArray>("png") ?: ByteArray(0))
+                        } catch (e: Throwable) {
+                            null
+                        }
+                        runOnUiThread { result.success(out) }
+                    }
                     "sha256" -> {
                         val data = call.argument<ByteArray>("data") ?: ByteArray(0)
                         result.success(java.security.MessageDigest.getInstance("SHA-256").digest(data))
@@ -1180,6 +1208,8 @@ class MainActivity : FlutterActivity() {
         Push.onChanged = null
         Push.onCallSignal = null
         CallKeepService.stop(applicationContext)
+        watch?.close() // بيمسح النسخة المفكوكة كمان
+        watch = null
         pushChannel = null
         netCallback?.let { cb ->
             try {

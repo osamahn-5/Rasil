@@ -5,6 +5,7 @@ import 'dart:io';
 import '../data/session.dart';
 import 'chat_store.dart' show ChatError;
 import 'connection.dart';
+import 'live_link.dart';
 import 'server_check.dart' show kServerUrl;
 
 /// طلب HTTP بحسابي (نفس تعريف /v1/keys/bundle). بيرجّع الجواب إذا ok،
@@ -73,6 +74,7 @@ class AccountApi {
   static Future<bool> wipeDevice({bool dropPushToken = true}) async {
     final conn = RasilConnection.instance;
     if (dropPushToken && conn.isOnline) conn.send({'t': 'push', 'token': ''});
+    LiveLink.reset();
     conn.stop();
     return AppSession.reset();
   }

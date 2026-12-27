@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 
 import 'calls.dart';
+import 'live_link.dart';
 
 /// الإشعارات (المرحلة ١.٧): الجزء يلي بفلاتر صغير، والشغل كله بـ Kotlin (Push.kt).
 ///
@@ -25,7 +26,11 @@ class RasilPush {
     _started = true;
     _ch.setMethodCallHandler((call) async {
       if (call.method == 'changed') onChanged();
-      if (call.method == 'open' && call.arguments is String) onOpen(call.arguments as String);
+      if (call.method == 'open' && call.arguments is String) {
+        onOpen(call.arguments as String);
+        // المرحلة ٧.٣: ممكن الإشعار كان دعوة إلى السبورة أو المشاهدة
+        await LiveLink.pullBackground();
+      }
       // الدفعة ٣: ضغط على إشعار مكالمة والتطبيق شغّال
       if (call.method == 'call') await _pendingCall();
       // نافذة الفيديو الصغيرة (PiP) فتحت/سكّرت
@@ -43,6 +48,7 @@ class RasilPush {
     });
     // التطبيق انفتح من إشعار مكالمة
     _pendingCall();
+    LiveLink.pullBackground();
     _ch.invokeMethod('askPermission').catchError((_) => null);
     // التطبيق انفتح من إشعار وهو مسكّر
     _ch.invokeMethod<String>('initialPeer').then((p) {

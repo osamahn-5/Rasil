@@ -7,13 +7,17 @@ import '../../services/calls.dart';
 import '../../services/chat_store.dart';
 import '../../services/group_calls.dart';
 import '../../services/groups.dart';
+import '../../services/live_link.dart';
 import '../../services/media_service.dart';
 import '../../services/messenger.dart';
 import '../../theme/rasil_palette.dart';
 import '../../theme/rasil_widgets.dart';
 import '../../widgets/common.dart';
 import '../../widgets/disappearing.dart';
+import '../live/watch_entry.dart';
 import '../group/group_info_screen.dart';
+import '../live/board_screen.dart';
+import '../live/live_invite_host.dart';
 import 'ink_text.dart';
 import 'xo_card.dart';
 import '../more/contact_info_screen.dart';
@@ -313,6 +317,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               children: [
                 if (!m.deleted && !blocked && _accepted) item('reply', 'رد', Icons.reply_rounded),
                 if (!m.deleted && m.text.isNotEmpty && m.game == null && (m.mine || !m.ink)) item('copy', 'نسخ', Icons.copy_rounded),
+                if (!blocked && _accepted && canWatch(m, widget.peer))
+                  item('watch', 'مشاهدة معاً', Icons.live_tv_rounded),
                 if (m.textEditable) item('edit', 'تعديل', Icons.edit_outlined),
                 if (!m.deleted &&
                     m.media != null &&
@@ -351,6 +357,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         _focus.requestFocus();
       case 'delete':
         await _delete(m);
+      case 'watch':
+        await startWatch(context, widget.peer, m.id);
       case 'save':
         {
           final md = m.media!;
@@ -476,6 +484,21 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
   }
 
+  /// المرحلة ٧.٣: دعوة إلى سبورة مشتركة.
+  Future<void> _board() async {
+    if (_contact?.safety == SafetyState.changed) {
+      _soon('تغيّر رمز الأمان. راجعه وأكّده أولاً');
+      return;
+    }
+    final link = await LiveLink.invite(widget.peer, LiveKind.board);
+    if (!mounted) return unawaited(link.close());
+    if (link.state.value == LiveState.closed) {
+      _soon(liveCloseText(link.closeReason, _title));
+      return;
+    }
+    await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => BoardScreen(link: link, title: _title)));
+  }
+
   /// آخر لعبة محمّلة بالمحادثة.
   ChatMsg? get _lastGame {
     for (final m in _messages.reversed) {
@@ -503,6 +526,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final choice = await showModalBottomSheet<String>(
       context: context,
       backgroundColor: Colors.white,
+      isScrollControlled: true, // القائمة طويلة: بتنزلق بالشاشات القصيرة
+      useSafeArea: true,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
       builder: (ctx) {
         Widget item(String key, String label, IconData icon) => ListTile(
@@ -511,7 +536,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               onTap: () => Navigator.of(ctx).pop(key),
             );
         return SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.symmetric(vertical: 10),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -523,6 +548,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 item('file', 'مستند أو ملف', Icons.insert_drive_file_outlined),
                 if (_editing == null) item('ink', 'رسالة بالحبر السري', Icons.auto_awesome_rounded),
                 if (!_isGroup) item('xo', 'لعبة إكس أو', Icons.grid_3x3_rounded),
+                if (!_isGroup && _accepted) item('board', 'سبورة مشتركة', Icons.draw_rounded),
               ],
             ),
           ),
@@ -532,6 +558,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (choice == null || !mounted) return;
     if (choice == 'xo') {
       await _newGame();
+      return;
+    }
+    if (choice == 'board') {
+      await _board();
       return;
     }
     if (choice == 'ink') {

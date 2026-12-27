@@ -99,10 +99,9 @@ object Groups {
     internal fun isMember(d: SQLiteDatabase, g: String, peer: String): Boolean =
         d.rawQuery("SELECT 1 FROM group_members WHERE gid = ? AND peer = ?", arrayOf(g, peer)).use { it.moveToFirst() }
 
-    /** للألعاب: الأعضاء (وأنا منهن)، والمجموعة شغّالة وأنا فيها، والقائمة ناقصة لسا، وآخر رقم وصلني. */
+    /** للألعاب: الأعضاء (وأنا منهن)، والمجموعة شغّالة وأنا فيها، وآخر رقم وصلني. */
     internal fun memberIds(d: SQLiteDatabase, g: String): List<String> = members(d, g)
     internal fun isActive(d: SQLiteDatabase, g: String): Boolean = isGroup(g) && group(d, g)?.active == true && isMember(d, g, Chat.me(d))
-    internal fun needsInfo(d: SQLiteDatabase, g: String): Boolean = group(d, g)?.needInfo != false
     internal fun lastOf(d: SQLiteDatabase, g: String): Long = group(d, g)?.last ?: 0L
 
     private fun roleOf(d: SQLiteDatabase, g: String, peer: String): Int? =
@@ -392,7 +391,6 @@ object Groups {
                 arrayOf<Any>(if (want[me] == ROLE_ADMIN) ROLE_ADMIN else ROLE_MEMBER, g),
             )
             if (removed && grp.active) rotate(d, g)
-            Mutakhaffi.membersChanged(d, g)
         }
         true
         }
@@ -762,11 +760,7 @@ object Groups {
                 }
                 if (!pulled && grp.last > 0 && seq > grp.last + 1) {
                     // رسائلي أنا ما بترجعلي (السيرفر ما بيبعتلي رسالتي): إذا الناقص كله رسائلي، ما في فجوة
-                    val mine = d.rawQuery(
-                        "SELECT COUNT(*) FROM messages WHERE peer = ? AND dir = ${Chat.MINE} AND pos > ? AND pos < ?",
-                        arrayOf(g, grp.last.toString(), seq.toString()),
-                    ).use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
-                    if (mine + Mutakhaffi.mineBetween(d, g, me, grp.last, seq) < seq - grp.last - 1) {
+                    if (Mutakhaffi.mineBetween(d, g, grp.last, seq) < seq - grp.last - 1) {
                         d.setTransactionSuccessful()
                         return mapOf("kind" to "gap", "peer" to g, "last" to grp.last)
                     }
@@ -774,7 +768,7 @@ object Groups {
             }
             d.execSQL("UPDATE groups SET last = MAX(last, ?) WHERE gid = ?", arrayOf<Any>(seq, g))
             var res = if (sysObj != null) {
-                event(d, g, seq, id, sysObj, me).also { Mutakhaffi.membersChanged(d, g) }
+                event(d, g, seq, id, sysObj, me).also { gamesLeft(d, g, seq, id, sysObj, me) }
             } else if (from != null && body != null && Chat.uuidRe.matches(from)) {
                 val active = group(d, g)?.active == true
                 if (from == me || !active) mapOf("kind" to "ignored", "peer" to g)
@@ -949,6 +943,16 @@ object Groups {
             }
         }
         return mapOf("kind" to "ignored", "peer" to g)
+    }
+
+    /** عضو تاني طلع أو انشال: ألعاب المجموعة لازم تعرف (بنفس الرقم عند الكل). */
+    private fun gamesLeft(d: SQLiteDatabase, g: String, seq: Long, id: String, s: JSONObject, me: String) {
+        val out = when (s.optString("op")) {
+            "leave" -> listOf(s.optString("by"))
+            "remove" -> s.optJSONArray("ids")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList()
+            else -> return
+        }
+        for (p in out.distinct()) if (p != me && Chat.uuidRe.matches(p)) Mutakhaffi.memberGone(d, g, seq, "$id:$p", p, s.optLong("at"))
     }
 
     /** حدث من السيرفر (إنشاء، إضافة، إزالة، خروج، مشرف، مكالمة). */

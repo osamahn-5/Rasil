@@ -178,6 +178,9 @@ class LiveLink {
   }
 
   static Future<LiveLink> accept(LiveInvite i) async {
+    // كبسة تانية على نفس الدعوة: نفس الجلسة، وما منبعت شي
+    final same = _current.value;
+    if (same != null && same.sid == i.sid) return same;
     _drop(i.sid);
     final l = LiveLink._(i.peer, i.kind, i.sid, i.info, false);
     if (_current.value != null || _deps.callBusy) return l.._end('busy', tell: 'busy');
@@ -189,6 +192,7 @@ class LiveLink {
   }
 
   static Future<void> decline(LiveInvite i) async {
+    if (_pending.value?.sid != i.sid) return; // انقبلت أو انرفضت أو خلصت
     _drop(i.sid);
     try {
       await _deps.signal(i.peer, {'k': 'live', 'op': 'end', 'sid': i.sid, 'why': 'declined'});

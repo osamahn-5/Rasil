@@ -670,6 +670,7 @@ object Chat {
                 // ما منبعتله شي بعد هلأ (ولا حتى علامات)
                 d.delete("outbox", "peer = ?", arrayOf(peer))
                 d.execSQL("UPDATE messages SET status = $FAILED WHERE peer = ? AND dir = $MINE AND status = $PENDING", arrayOf<Any>(peer))
+                Mutakhaffi.blocked(d, peer)
             }
             peersDirty(d)
             true
@@ -1609,7 +1610,12 @@ object Chat {
     fun mediaPlainFile(ctx: Context, id: String, ext: String): File? {
         val (f, key) = readyMedia(ctx, id) ?: return null
         val out = File(Media.playDir(ctx), UUID.randomUUID().toString() + "." + ext)
-        out.outputStream().use { MediaCrypto.decrypt(f, key, it) }
+        try {
+            out.outputStream().use { MediaCrypto.decrypt(f, key, it) }
+        } catch (e: Exception) {
+            out.delete() // ما منترك نص فيديو مفكوك
+            throw e
+        }
         return out
     }
 

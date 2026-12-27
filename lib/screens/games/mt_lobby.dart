@@ -53,7 +53,9 @@ class _MtLobbyState extends State<MtLobby> {
       children: [
         MtTitle(
           'من المتخفّي بيننا؟',
-          sub: g.isHost
+          sub: g.why == 'sync'
+              ? 'جارٍ تجهيز الاتصال المشفّر باللاعبين…'
+              : g.isHost
               ? 'ينضم أعضاء المجموعة من بطاقة اللعبة في المحادثة.'
               : g.missing > 0
                   ? 'ينقصنا ${mtPlayers(g.missing)} لنبدأ.'

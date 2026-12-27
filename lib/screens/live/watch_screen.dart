@@ -189,9 +189,14 @@ class _WatchScreenState extends State<WatchScreen> with WidgetsBindingObserver {
 
   int get _progress => ((MediaService.instance.progress.value[_msg?.id] ?? 0) * 100).round().clamp(0, 100);
 
+  (bool, double)? _look;
+
   void _status() {
     if (!mounted) return;
     _sync?.setMyStatus(_mine, progress: _progress);
+    // الفيديو جهز (أو عرفنا قياسه) بعد ما انرسمت الشاشة: منبدّل الصورة المصغّرة
+    final look = (_player.view() != null, _aspect);
+    if (look != _look) setState(() => _look = look);
   }
 
   Future<void> _download() async {

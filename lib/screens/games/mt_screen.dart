@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../services/chat_store.dart';
 import '../../services/messenger.dart';
@@ -151,9 +152,11 @@ class _MtScreenState extends State<MtScreen> {
     if (_locked) return false;
     final stamp = _game?.stamp;
     setState(() => _sending = true);
-    var ok = false;
+    var ok = false, blocked = false;
     try {
       ok = await Messenger.instance.mtAct(widget.peer, widget.id, act, i: i, text: text, nums: nums, p: p, k: k);
+    } on PlatformException catch (e) {
+      blocked = e.details == 'blocked_member';
     } catch (_) {}
     if (!mounted) return ok;
     if (ok && act != 'role') {
@@ -166,7 +169,7 @@ class _MtScreenState extends State<MtScreen> {
     } else if (!ok) {
       showRasilSnack(
         context,
-        act == 'role' ? 'طُلب دورك قبل قليل. انتظر لحظات.' : 'تعذّر تنفيذ ذلك. ربما تغيّرت الجولة، حاول مجدداً.',
+        blocked ? mtBlocked : act == 'role' ? 'طُلب دورك قبل قليل. انتظر لحظات.' : 'تعذّر تنفيذ ذلك. ربما تغيّرت الجولة، حاول مجدداً.',
       );
     }
     await _load();
@@ -367,7 +370,7 @@ class _MtScreenState extends State<MtScreen> {
       MtPhase.guess => MtGuess(game: g, locked: _locked, act: _act),
       MtPhase.count || MtPhase.reveal => MtHold(game: g),
       MtPhase.done => MtResult(game: g, bottom: _nextButtons()),
-      MtPhase.closed => MtClosed(bottom: _nextButtons()),
+      MtPhase.closed => MtClosed(blocked: g.why == 'blocked', bottom: _nextButtons()),
     };
   }
 

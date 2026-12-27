@@ -216,6 +216,8 @@ class CallService {
       'body': body,
       if (ring) 'ring': true,
       if (end) 'end': true,
+      // للسيرفر: دعوة سبورة/مشاهدة ما بتدعس على مكالمة ناطرة
+      if (sig['k'] == 'live') 'live': true,
     });
   }
 
@@ -720,8 +722,9 @@ class CallService {
   }
 
   /// السيرفر رفض الإشارة (مثلاً مش من جهات اتصاله).
-  void onError(String to, String error) {
-    LiveLink.onError(to);
+  void onError(String to, String error, {bool live = false}) {
+    // إشارة سبورة/مشاهدة انرفضت: ما إلها علاقة بالمكالمة
+    if (live) return LiveLink.onError(to);
     final s = state.value;
     if (s == null || s.peer != to) return;
     _finish(error == 'not_contact' ? 'يمكنك الاتصال بجهات اتصالك فقط' : 'تعذّر الاتصال');

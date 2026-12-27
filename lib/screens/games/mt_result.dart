@@ -196,9 +196,9 @@ class MtHold extends StatelessWidget {
 }
 
 class MtClosed extends StatelessWidget {
-  const MtClosed({super.key, this.deleted = false, required this.bottom});
+  const MtClosed({super.key, this.deleted = false, this.blocked = false, required this.bottom});
 
-  final bool deleted;
+  final bool deleted, blocked;
   final List<Widget> bottom;
 
   @override
@@ -212,7 +212,9 @@ class MtClosed extends StatelessWidget {
             deleted ? 'لم تعد هذه الجولة موجودة' : 'انتهت الجولة قبل اكتمالها',
             sub: deleted
                 ? 'حُذفت من المحادثة.'
-                : 'أنهاها أحد اللاعبين، أو لم يبقَ عدد كافٍ. لم تُحتسب نقاط لأحد.',
+                : blocked
+                    ? mtBlocked
+                    : 'أنهاها أحد اللاعبين، أو لم يبقَ عدد كافٍ. لم تُحتسب نقاط لأحد.',
           ),
         ],
       );

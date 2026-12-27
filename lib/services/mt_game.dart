@@ -65,6 +65,7 @@ class MtGame {
     this.civiliansWon,
     this.last = 0,
     this.idle = 180000,
+    this.why,
   });
 
   static const minPlayers = 3;
@@ -109,6 +110,9 @@ class MtGame {
   final bool? civiliansWon;
   final int last;
   final int idle;
+
+  /// ملاحظة من الخزنة: blocked (بيني وبين لاعب حظر)، sync (ناطر مفتاح لاعب)، أو null.
+  final String? why;
 
   /// null إذا مش لعبة مفهومة. ما بيرمي خطأ أبداً.
   static MtGame? parse(Object? raw) {
@@ -181,6 +185,7 @@ class MtGame {
         civiliansWon: !done ? null : switch (m['win']) { 'c' => true, 'i' => false, _ => null },
         last: _int(m['last'], 0),
         idle: _int(m['idle'], 180000).clamp(10000, 86400000),
+        why: _str(m['why'], 16),
       );
     } catch (_) {
       return null;

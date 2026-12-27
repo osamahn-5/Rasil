@@ -62,11 +62,8 @@ class NativeWatchPlayer extends WatchPlayer {
   @override
   Future<bool> open(String id) async {
     final m = await _call('open', {'id': id});
-    if (_gone) {
-      unawaited(_call('close'));
-      return false;
-    }
-    if (m == null) return false;
+    // تسكّر وقت الفتح: «close» راحت أصلاً (gen بـ Kotlin)، وتانية ممكن تسكّر الجلسة يلي بعدها
+    if (_gone || m == null) return false;
     _read(m, now(), now());
     _poll = Timer.periodic(const Duration(milliseconds: 200), (_) => _ask());
     return true;

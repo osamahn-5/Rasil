@@ -57,11 +57,15 @@ String? mtMoveLabel(MtGame g) => switch (g.move) {
       null => null,
     };
 
+/// بيني وبين لاعب بالجولة حظر: رسائلنا ما بتوصل لبعض، فالجولة ما بتمشي.
+const mtBlocked = 'لا يمكنك اللعب في جولة فيها عضو حظرته. ألغِ الحظر أولاً.';
+
 /// حالة الجولة بسطر واحد (للبطاقة).
 String mtStatus(MtGame g) {
   final mine = mtMoveLabel(g);
   if (mine != null) return mine;
   return switch (g.phase) {
+    MtPhase.lobby when g.why == 'sync' => 'جارٍ تجهيز الاتصال باللاعبين…',
     MtPhase.lobby => g.missing > 0
         ? 'ينقصنا ${mtPlayers(g.missing)} لنبدأ'
         : (g.isHost ? 'العدد مكتمل، ابدأ متى شئت' : 'بانتظار ${g.hostName} ليبدأ'),

@@ -50,6 +50,8 @@ object Mutakhaffi {
     private const val ANSWER_EVERY_MS = 10_000L
     private const val LOCKED_WAIT_MS = 120_000L
     private const val RETRY_MS = 8_000L
+    private const val GAP_WAIT_MS = 30_000L
+    private const val GAP_CHECK_MS = 15_000L
     private const val MAX_TRIES = 5
 
     private val types = setOf("new", "j", "l", "s", "q", "a", "d", "vo", "vc", "v", "o", "g", "gc", "f", "x", "z")
@@ -63,6 +65,7 @@ object Mutakhaffi {
     private val asked = HashMap<String, Long>()
     private val answered = HashMap<String, Long>()
     private val failedAt = HashMap<String, Long>()
+    private val heldAt = HashMap<String, Pair<Long, Long>>() // (من إمتى، آخر فحص)
     private val tries = HashMap<String, Int>()
 
     fun createTables(d: SQLiteDatabase) {
@@ -78,12 +81,15 @@ object Mutakhaffi {
             "CREATE TABLE IF NOT EXISTS mtsecret (game TEXT NOT NULL, gid TEXT NOT NULL, sender TEXT NOT NULL, c TEXT NOT NULL, " +
                 "role TEXT NOT NULL, host TEXT, due INTEGER NOT NULL DEFAULT 0, ts INTEGER NOT NULL, PRIMARY KEY (game, sender, c))"
         )
+        // أرقام رسائلي بالمجموعات يلي أكبر من آخر شي وصلني (بتنمسح لما أوصل لها)
+        d.execSQL("CREATE TABLE IF NOT EXISTS mtsent (gid TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (gid, seq))")
     }
 
     fun clear(d: SQLiteDatabase) {
-        for (t in listOf("mtevents", "mtsecret")) d.execSQL("DELETE FROM $t")
+        for (t in listOf("mtevents", "mtsecret", "mtsent")) d.execSQL("DELETE FROM $t")
         d.execSQL("DELETE FROM meta WHERE k LIKE 'mtw:%'")
         for (m in listOf(asked, answered, failedAt)) m.clear()
+        heldAt.clear()
         tries.clear()
     }
 
@@ -268,6 +274,7 @@ object Mutakhaffi {
             .put("win", if (!done || st.civWin == null) nul else if (st.civWin) "c" else "i")
             .put("last", minOf(st.last, System.currentTimeMillis()))
             .put("idle", MtRules.IDLE_MS)
+            .put("why", if (st.phase == MtRules.Phase.LOBBY && syncing(d, st)) "sync" else nul)
     }
 
     /** بيعيد حساب البطاقة. true = تغيّر شي. */
@@ -302,7 +309,7 @@ object Mutakhaffi {
     /** نفس البطاقة بس «منتهية»، بلا دور ولا كلمة. */
     private fun closed(body: String): String = try {
         val o = JSONObject(body)
-        for (k in listOf("role", "word", "tip")) o.put(k, JSONObject.NULL)
+        for (k in listOf("role", "word", "tip", "why")) o.put(k, JSONObject.NULL)
         for (k in listOf("turns", "voted", "myVote", "votes", "imps", "accused", "caught", "op", "guessed", "guess", "gain")) o.put(k, JSONArray())
         o.put("ph", "closed").put("turn", -1).put("myGuess", -1).put("win", JSONObject.NULL).toString()
     } catch (_: Exception) {
@@ -435,7 +442,11 @@ object Mutakhaffi {
                 val e = when (act) {
                     "role" -> return@tx askRole(d, g, st, me)
                     "begin" -> return@tx begin(ctx, d, g, st, me, k)
-                    "join" -> MtRules.Ev(me, "j", now)
+                    "join" -> {
+                        // حاظر لاعب فيها: ما رح شوف حركاته، فاللعبة ما بتزبط
+                        check(st.players.none { Chat.stateOf(d, it) == Chat.STATE_BLOCKED }) { "blocked_member" }
+                        MtRules.Ev(me, "j", now)
+                    }
                     "leave" -> MtRules.Ev(me, if (st.host == me) "z" else "l", now)
                     "ask" -> MtRules.Ev(me, "q", now, i = i, x = text.trim().take(MtRules.MAX_TEXT))
                     "answer" -> MtRules.Ev(me, "a", now, i = i, x = text.trim().take(MtRules.MAX_TEXT))
@@ -542,11 +553,15 @@ object Mutakhaffi {
         val ignored = mapOf("kind" to "ignored", "peer" to g)
         val game = m.optString("id")
         if (!Chat.uuidRe.matches(game) || !Chat.uuidRe.matches(id) || !Groups.isActive(d, g)) return ignored
-        // ساعة المرسل ممكن تكون لقدّام: ما منقبل وقت بعد هلأ
-        val e = parse(m, from)?.let { it.copy(ts = minOf(it.ts, System.currentTimeMillis())) } ?: return ignored
+        // الوقت متل ما كتبه المرسل، بلا مقارنة بساعتي: الكل لازم يخزّن نفس الشي، وإلا «سكون ٣ دقايق»
+        // بينحسب غير على كل موبايل. القفزات الكبيرة القوانين بتحدّها (MAX_JUMP_MS)
+        val e = parse(m, from) ?: return ignored
         if ((e.type == "new") != (id == game)) return ignored // ما حدا بيبعت دعوة باسم لعبة غيره
         if (d.rawQuery("SELECT 1 FROM mtevents WHERE id = ?", arrayOf(id)).use { it.moveToFirst() }) return ignored
-        val member = Groups.isMember(d, g, from)
+        // رسالة انفتحت متأخرة من حدا طلع من المجموعة بعدها: لسا محسوبة
+        val member = Groups.isMember(d, g, from) || d.rawQuery(
+            "SELECT 1 FROM mtevents WHERE game = ? AND sender = ? AND id LIKE 'sys-%' AND seq > ?", arrayOf(game, from, seq.toString()),
+        ).use { it.moveToFirst() }
 
         if (e.type == "new") {
             if (!member || MtRules.reduce(game, listOf(e)) == null) return ignored
@@ -587,14 +602,19 @@ object Mutakhaffi {
             if (locked && member && room(d, game, from, false)) store(d, g, game, id, seq, from, e)
             return ignored
         }
-        if (!member && from !in before.players) return ignored
-        if (from != before.host && before.phase != MtRules.Phase.LOBBY && from !in before.players) return ignored
-        val top = d.rawQuery("SELECT MAX(seq) FROM mtevents WHERE game = ?", arrayOf(game)).use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
-        if (over(before.phase) && seq > top) return ignored
+        // على المؤكد بس: حركة مني لسا ما انبعتت (متل «إنهاء» بلا نت) ممكن تنرفض، وما لازم ترمي حركات غيري
+        val sure = state(d, game, confirmed = true) ?: return ignored
+        if (!member && from !in sure.players) return ignored
+        if (from != sure.host && sure.phase != MtRules.Phase.LOBBY && from !in sure.players) return ignored
         if (!room(d, game, from, from == before.host)) return ignored
         store(d, g, game, id, seq, from, e)
-        val changed = refresh(d, g, game)
         val me = Chat.me(d)
+        // بداية فيها حدا أنا حاظره (انضم وما شفته): ما بقدر العب معه ولا تابع
+        if (e.type == "s" && from == sure.host && e.list.any { it !in sure.players && Chat.stateOf(d, it) == Chat.STATE_BLOCKED }) {
+            bail(d, g, game, me in e.list)
+            return mapOf("kind" to "turn", "peer" to g, "ids" to listOf(game), "text" to null)
+        }
+        val changed = refresh(d, g, game)
         val after = state(d, game)
         val began = after != null && before.phase == MtRules.Phase.LOBBY && after.phase != MtRules.Phase.LOBBY && !over(after.phase)
         val asking = began && askRole(d, g, after!!, me)
@@ -684,6 +704,12 @@ object Mutakhaffi {
 
     /** حدثي أخد رقمه: هلأ صار بمكانه الصح بين أحداث الباقيين. */
     internal fun sent(d: SQLiteDatabase, id: String, seq: Long) {
+        // كل شي إلي أخد رقم بمجموعة (رسالة، تعديل، حركة…): لحتى نميّز رقمي من رقم ناقص
+        val to = d.rawQuery("SELECT peer FROM outbox WHERE id = ?", arrayOf(id)).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        if (seq > 0 && Groups.isGroup(to)) {
+            d.execSQL("INSERT OR IGNORE INTO mtsent (gid, seq) VALUES (?, ?)", arrayOf<Any>(to!!, seq))
+            d.execSQL("DELETE FROM mtsent WHERE gid = ? AND seq <= ?", arrayOf<Any>(to, Groups.lastOf(d, to)))
+        }
         val (g, game) = mine(d, id) ?: return
         val n = if (seq > 0) seq else Groups.lastOf(d, g)
         d.execSQL("UPDATE mtevents SET seq = ? WHERE id = ?", arrayOf<Any>(n, id))
@@ -709,22 +735,72 @@ object Mutakhaffi {
             if (c.moveToFirst()) c.getString(0) to c.getString(1) else null
         }
 
-    /** كم حدث لعبة مني بين رقمين (رسائلي ما بترجعلي، فمش فجوة). الدعوات محسوبة مع الرسائل. */
-    internal fun mineBetween(d: SQLiteDatabase, g: String, me: String, after: Long, before: Long): Long =
+    /** كل شي بعتّه أنا بالمجموعة بين رقمين (رسائلي ما بترجعلي، فمش فجوة). */
+    internal fun mineBetween(d: SQLiteDatabase, g: String, after: Long, before: Long): Long =
         d.rawQuery(
-            "SELECT COUNT(*) FROM mtevents WHERE gid = ? AND sender = ? AND id != game AND seq > ? AND seq < ?",
-            arrayOf(g, me, after.toString(), before.toString()),
+            "SELECT COUNT(*) FROM mtsent WHERE gid = ? AND seq > ? AND seq < ?",
+            arrayOf(g, after.toString(), before.toString()),
         ).use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
 
     // ───────────── الآلي عند صاحب الجولة ─────────────
 
-    /** الأعضاء تغيّروا: ممكن لاعب انشال من المجموعة. */
-    internal fun membersChanged(d: SQLiteDatabase, g: String) {
-        d.execSQL("UPDATE mtsecret SET due = 1 WHERE gid = ? AND host IS NOT NULL", arrayOf<Any>(g))
+    /**
+     * حدا طلع أو انشال من المجموعة: السيرفر خبّر الكل بنفس الرقم، فمنعتبره خروج من كل لعبة
+     * بمكانه بالترتيب. الكل بيوصل لنفس النتيجة، حتى لو يلي طلع هو صاحب الجولة (بتنتهي).
+     */
+    internal fun memberGone(d: SQLiteDatabase, g: String, seq: Long, id: String, who: String, at: Long) {
+        // gpending: دعوة لسا مقفولة رقمها رقم اللعبة. لما تنفتح لازم يكون خروجه محسوب
+        val games = d.rawQuery(
+            "SELECT DISTINCT game FROM mtevents WHERE gid = ? UNION SELECT id FROM (SELECT id FROM gpending WHERE gid = ? ORDER BY seq DESC LIMIT 100)",
+            arrayOf(g, g),
+        ).use { c ->
+            val out = mutableListOf<String>()
+            while (c.moveToNext()) out.add(c.getString(0))
+            out
+        }
+        val e = MtRules.Ev(who, "l", at.coerceIn(0, Long.MAX_VALUE / 4))
+        for (game in games) {
+            store(d, g, game, "$id:$game", seq, who, e)
+            refresh(d, g, game)
+        }
     }
 
     /**
-     * أي جولة إلي لازمها شي آلي (كشف، الكلمة، لاعب طلع من المجموعة): منحطه بالدور.
+     * حظرت حدا: ما عاد شوف حركاته، فما بقدر تابع لعبة هو فيها. إذا أنا الصاحب بشيله،
+     * وإلا بطلع أنا ([bail]).
+     */
+    internal fun blocked(d: SQLiteDatabase, who: String) {
+        val me = Chat.me(d)
+        val games = d.rawQuery("SELECT DISTINCT game, gid FROM mtevents", arrayOf<String>()).use { c ->
+            val out = mutableListOf<Pair<String, String>>()
+            while (c.moveToNext()) out.add(c.getString(0) to c.getString(1))
+            out
+        }
+        for ((game, g) in games) {
+            if (!Groups.isActive(d, g) || card(d, g, game) == null) continue
+            val st = state(d, game) ?: continue
+            val i = st.players.indexOf(who)
+            if (over(st.phase) || i < 0 || i in st.left) continue
+            // لوبي وما انضمّيت: البطاقة بتضل، وإذا جرّبت انضم بيطلع السبب (blocked_member)
+            if (st.phase == MtRules.Phase.LOBBY && me !in st.players) continue
+            val e = MtRules.Ev(me, "x", System.currentTimeMillis(), x = who)
+            if (st.host != me) bail(d, g, game, me in st.players) else if (MtRules.can(st, e)) send(d, g, game, e)
+        }
+    }
+
+    /** ما بقدر تابع هاللعبة: منقول للباقيين إني طلعت، والبطاقة بتتسكّر عندي مع السبب. */
+    private fun bail(d: SQLiteDatabase, g: String, game: String, playing: Boolean) {
+        val body = card(d, g, game) ?: return
+        drop(d, game)
+        d.execSQL("UPDATE messages SET body = ? WHERE id = ?", arrayOf<Any>(JSONObject(closed(body)).put("why", "blocked").toString(), game))
+        if (playing) {
+            val e = MtRules.Ev(Chat.me(d), "l", System.currentTimeMillis())
+            Chat.queue(d, UUID.randomUUID().toString(), g, "g", content(d, game, e))
+        }
+    }
+
+    /**
+     * أي جولة إلي لازمها شي آلي (كشف، الكلمة، بداية انرفضت): منحطه بالدور.
      * بينفحص بعد كل استلام وقبل كل إرسال، ومنبنيه على الأحداث المؤكدة بس، فإذا ضاع
      * أو فشل بيرجع ينعمل. true = في شي جديد لازم ينبعت.
      */
@@ -776,18 +852,18 @@ object Mutakhaffi {
         }
 
         val at = System.currentTimeMillis()
-        // قائمة الأعضاء مش كاملة بعد (رجعت انضفت): ما منشيل حدا بالغلط
-        if (!Groups.needsInfo(d, g)) {
-            val gone = now.players.withIndex().firstOrNull { (i, p) -> i !in now.left && p != me && !Groups.isMember(d, g, p) }
-            if (gone != null) return go(MtRules.Ev(me, "x", at, x = gone.value), "x" + gone.value)
-        }
         val asking = sure.phase == MtRules.Phase.ASK || sure.phase == MtRules.Phase.VOTE
         // ما ضل ولا متخفّي: ما في لعبة نكمّلها
         if (asking && now.phase == sure.phase && sec.imps.all { it in now.left && it in sure.left }) return go(MtRules.Ev(me, "z", at), "z")
+        // في رقم قبل آخر حدث باللعبة وما وصلني (صوت أو خروج عالطريق): ممكن يغيّر النتيجة. منستنّاه
+        if (missing(d, g, game)) return null
+        val stuck = sure.players.filterIndexed { i, _ -> i !in sure.left && (i !in sure.votes || (i in sure.caught && i !in sure.guesses)) }
+        val closing = sure.phase == MtRules.Phase.COUNT || sure.phase == MtRules.Phase.REVEAL
+        // سكّرت بلا جواب لاعب، وعندي منه رسالة مقفولة جديدة: ممكن تكون صوته أو تخمينه
+        if (closing && stuck.isNotEmpty() && locked(d, g, stuck)) return null
+        // الكلمة طلعت مني، وبعدها حدث متأخر رجّع الجولة لورا: ما منكمّل والكلمة معروفة، منهيها
+        if (sure.phase != MtRules.Phase.REVEAL && told(d, game, me)) return go(MtRules.Ev(me, "z", at), "z")
         if (sure.phase == MtRules.Phase.COUNT && now.phase == MtRules.Phase.COUNT) {
-            // سكّرت التصويت وفي لاعب ما بيّن صوته، وعندي منه رسالة مقفولة جديدة: ممكن تكون صوته
-            val silent = sure.players.filterIndexed { i, _ -> i !in sure.left && i !in sure.votes }
-            if (silent.isNotEmpty() && locked(d, g, silent)) return null
             val caught = sure.accused.any { it in sec.imps && it !in sure.left }
             return go(MtRules.Ev(me, "o", at, nums = sec.imps, salt = sec.s1, list = if (caught) sec.options else emptyList()), "o")
         }
@@ -818,6 +894,44 @@ object Mutakhaffi {
         tries["${st.id}|s"] = n
         // ما ضل عدد كافي: بيضل اللوبي مفتوح والصاحب بيقرر
         return n <= MAX_TRIES && begin(ctx, d, g, st, me, 0, k)
+    }
+
+    /**
+     * ناقصني رقم تحت أعلى حدث باللعبة؟ (بعتت وأخدت رقم قبل ما يوصلني يلي قبلي). رسائلي أنا
+     * محسوبة كلها، فالفجوة حقيقية. إذا طوّلت (إطار ضاع) ما منعلّق للأبد.
+     */
+    private fun missing(d: SQLiteDatabase, g: String, game: String): Boolean {
+        val top = d.rawQuery("SELECT MAX(seq) FROM mtevents WHERE game = ?", arrayOf(game)).use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
+        val seen = Groups.lastOf(d, g)
+        if (top <= seen + 1 || mineBetween(d, g, seen, top) >= top - seen - 1) return false
+        if (heldAt.size > 200) heldAt.clear()
+        // كل ما وصل شي منرجع نعدّ: السحب شغّال
+        val now = System.currentTimeMillis()
+        // والوقت بينحسب بس ونحنا شغّالين: رجعنا من الخلفية = عدّاد جديد، لحتى يلحق السحب
+        val since = heldAt["$game|$seen"]?.takeIf { now - it.second in 0..GAP_CHECK_MS }?.first ?: now
+        heldAt["$game|$seen"] = since to now
+        return now - since in 0 until GAP_WAIT_MS
+    }
+
+    /** بعتت الكلمة (f) من قبل؟ */
+    private fun told(d: SQLiteDatabase, game: String, me: String): Boolean =
+        d.rawQuery("SELECT body FROM mtevents WHERE game = ? AND sender = ?", arrayOf(game, me)).use { c ->
+            var yes = false
+            while (!yes && c.moveToNext()) yes = JSONObject(c.getString(0)).optString("e") == "f"
+            yes
+        }
+
+    /** بدت الجولة وأنا فيها، بس انضمام لاعب لسا مقفول عندي: البطاقة بتقول «sync» بدل ما تضل لوبي بلا تفسير. */
+    private fun syncing(d: SQLiteDatabase, st: MtRules.State): Boolean {
+        val pl = d.rawQuery("SELECT body FROM mtevents WHERE game = ? AND sender = ? AND seq IS NOT NULL ORDER BY seq DESC", arrayOf(st.id, st.host)).use { c ->
+            var out: List<String>? = null
+            while (out == null && c.moveToNext()) out = parse(JSONObject(c.getString(0)), st.host)?.takeIf { it.type == "s" }?.list
+            out
+        } ?: return false
+        val unseen = pl.filter { it !in st.players }
+        if (Chat.me(d) !in pl || unseen.isEmpty()) return false
+        return d.rawQuery("SELECT 1 FROM gpending p JOIN mtevents e ON e.gid = p.gid WHERE e.id = ? AND p.sender IN (${unseen.joinToString(",") { "?" }}) LIMIT 1", (listOf(st.id) + unseen).toTypedArray())
+            .use { it.moveToFirst() }
     }
 
     private fun locked(d: SQLiteDatabase, g: String, who: List<String>): Boolean =
@@ -858,11 +972,13 @@ object Mutakhaffi {
         }
         d.delete("mtevents", "gid = ?", arrayOf(g))
         d.delete("mtsecret", "gid = ?", arrayOf(g))
+        d.delete("mtsent", "gid = ?", arrayOf(g))
     }
 
     internal fun deleteGroup(d: SQLiteDatabase, g: String) {
         d.delete("mtevents", "gid = ?", arrayOf(g))
         d.delete("mtsecret", "gid = ?", arrayOf(g))
+        d.delete("mtsent", "gid = ?", arrayOf(g))
         d.delete("meta", "k = ?", arrayOf("mtw:$g"))
     }
 

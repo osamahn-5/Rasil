@@ -263,6 +263,18 @@ void main() {
     await l.close();
   });
 
+  testWidgets('كبستين على «قبول»، أو «رفض» بعدها: الجلسة بتضل', (t) async {
+    await inv(_sid(8));
+    final i = LiveLink.pending.value!;
+    final l = await LiveLink.accept(i);
+    expect(await LiveLink.accept(i), same(l));
+    await LiveLink.decline(i);
+    await t.pump();
+    expect(d.ops, ['acc']);
+    expect(l.state.value, LiveState.connecting);
+    await l.close();
+  });
+
   testWidgets('انقطاع ورجوع، وإعادة الاتصال من طرف واحد', (t) async {
     var l = await opened(t, caller: false);
     d.lines.last.onState!(LineState.down);

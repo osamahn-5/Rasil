@@ -86,6 +86,7 @@ class _LiveInviteHostState extends State<LiveInviteHost> with WidgetsBindingObse
   }
 
   Future<void> _accept(LiveInvite i) async {
+    if (LiveLink.pending.value?.sid != i.sid) return; // البانر عم يختفي
     final nav = rasilNavigatorKey.currentState;
     if (nav == null) return;
     final link = await LiveLink.accept(i);

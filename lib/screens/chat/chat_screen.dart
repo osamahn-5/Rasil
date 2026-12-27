@@ -16,6 +16,7 @@ import '../../theme/rasil_widgets.dart';
 import '../../widgets/common.dart';
 import '../../widgets/disappearing.dart';
 import '../games/mt_card.dart';
+import '../games/mt_common.dart' show mtBlocked;
 import '../games/mt_screen.dart';
 import '../games/mt_setup.dart';
 import '../live/watch_entry.dart';
@@ -548,6 +549,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     var ok = false;
     try {
       ok = await Messenger.instance.mtAct(widget.peer, id, 'join');
+    } on PlatformException catch (e) {
+      if (e.details == 'blocked_member') {
+        _mtBusy = false;
+        if (mounted) showRasilSnack(context, mtBlocked);
+        return;
+      }
     } catch (_) {}
     _mtBusy = false;
     if (!mounted) return;

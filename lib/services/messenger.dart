@@ -281,6 +281,7 @@ class Messenger with WidgetsBindingObserver {
     await ChatStore.setBlocked(peer, blocked);
     peersChanged();
     _changed();
+    unawaited(pump()); // متخفّي: ممكن انحط خروج من جولة بالدور
   }
 
   Future<void> ignore(String peer) async {
@@ -631,7 +632,7 @@ class Messenger with WidgetsBindingObserver {
       case 'call_err':
         {
           final to = f['to'];
-          if (to is String) CallService.instance.onError(to, (f['error'] ?? '').toString());
+          if (to is String) CallService.instance.onError(to, (f['error'] ?? '').toString(), live: f['live'] == true);
         }
       case 'peers_ok':
         if (_peersSentGen == _peersGen) ChatStore.peersSynced().catchError((_) {});

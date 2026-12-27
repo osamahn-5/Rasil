@@ -161,6 +161,9 @@ describe('المكالمات', () => {
     await sleep(50);
     sa.send({ t: 'call', to: b.id, body: 'offer', ring: true });
     await sleep(100);
+    // دعوة سبورة بعدها ما بتمحي المكالمة
+    sa.send({ t: 'call', to: b.id, body: 'invite', ring: true, live: true });
+    await sleep(100);
     const sb = await connect(b);
     const c = await sb.wait((f) => f.t === 'call');
     expect(c).toMatchObject({ from: a.id, body: 'offer' });

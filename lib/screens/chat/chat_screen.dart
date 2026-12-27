@@ -1374,7 +1374,7 @@ class _InkBar extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text('حبر سري', style: t.titleSmall),
-                Text('تصل الرسالة مغطاة، وتنكشف باللمس.', style: t.bodySmall),
+                Text('تصل الرسالة مغطاة، وتنكشف بالمسح عليها.', style: t.bodySmall),
               ],
             ),
           ),

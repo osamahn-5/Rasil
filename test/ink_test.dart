@@ -17,12 +17,6 @@ Future<void> _wait(WidgetTester t, [int ms = 1200]) async {
 void main() {
   RasilConnection.autoStart = false;
 
-  test('مدة الكشف بتكفي للقراءة وإلها حد', () {
-    expect(InkText.openFor('مرحبا').inSeconds, 5);
-    expect(InkText.openFor('ا' * 280).inSeconds, 25);
-    expect(InkText.openFor('ا' * 4000).inSeconds, 40);
-  });
-
   testWidgets('إرسال: من قائمة الإرفاق، لرسالة وحدة بس', (tester) async {
     tester.view.physicalSize = const Size(1080, 2340);
     tester.view.devicePixelRatio = 2.75;
@@ -86,7 +80,7 @@ void main() {
     await tester.pump(const Duration(seconds: 30));
   });
 
-  testWidgets('سحب وضغط وخروج من التطبيق: بلا أخطاء رسم', (tester) async {
+  testWidgets('مسح وخروج من التطبيق: بلا أخطاء رسم', (tester) async {
     await tester.pumpWidget(const MaterialApp(
       home: Center(
         child: SizedBox(

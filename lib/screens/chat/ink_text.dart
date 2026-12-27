@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -7,9 +8,8 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 /// المرحلة ٧: الحبر السري. النص مغطّى بغبار عم يلمع:
-/// - مرّر إصبعك: بينكشف يلي تحته بس، وبيرجع يتغطّى بعد لحظات.
-/// - ضغطة: بينكشف كله من مكان إصبعك، وبيرجع يتغطّى لحاله بعد وقت بيكفي لقراءته،
-///   أو فوراً إذا طلع من التطبيق.
+/// بينكشف **بالمسح بس** (قرار المستخدم): يلي تحت إصبعك بيبيّن، والغبار بيرجع بسرعة.
+/// الضغطة ما بتعمل شي، والطلعة من التطبيق بتغطّيه فوراً.
 ///
 /// كله رسم محلي: ولا طلب للسيرفر، وما بينبعت شي للمرسل.
 class InkText extends StatefulWidget {
@@ -20,9 +20,6 @@ class InkText extends StatefulWidget {
 
   /// ألوان الغبار (حسب لون الفقاعة).
   final List<Color> dust;
-
-  /// قديش بيضل مكشوف: ٥ ثواني + وقت القراءة، لحد ٤٠.
-  static Duration openFor(String text) => Duration(seconds: (5 + text.length ~/ 14).clamp(5, 40));
 
   @override
   State<InkText> createState() => _InkTextState();
@@ -44,14 +41,12 @@ class _InkTextState extends State<InkText> with SingleTickerProviderStateMixin, 
   double _now = 0;
   double _lastPaint = 0;
 
-  /// ٠ = مغطّى، ١ = مكشوف كله.
-  double _open = 0;
-  bool _opening = false;
-  double _openUntil = 0;
-  Offset _from = Offset.zero;
+  /// قديش بيضل المكان مكشوف بعد ما يمرق الإصبع (آخر ٤٠٪ منها الغبار عم يرجع).
+  static const holeLife = 1.5;
 
-  static const holeLife = 2.4;
-  static const _openTime = 0.55;
+  /// قارئ الشاشة ما بيقدر يمسح: بتفعيل العنصر بيقرا النص، وبيرجع يتخبّى.
+  bool _spoken = false;
+  Timer? _hush;
 
   @override
   void initState() {
@@ -73,49 +68,40 @@ class _InkTextState extends State<InkText> with SingleTickerProviderStateMixin, 
   }
 
   void _cover() {
-    _opening = false;
-    _open = 0;
     _holes.clear();
     _frame.value++;
   }
 
   void _tick(Duration t) {
     final now = t.inMicroseconds / 1e6;
-    final dt = math.min(now - _now, 0.1);
     _now = now;
-    final before = _open;
-    if (_opening && now >= _openUntil) _opening = false;
-    _open = (_open + (_opening ? dt : -dt) / _openTime).clamp(0.0, 1.0);
+    // اللمعان لحاله ١٥ رسمة بالثانية (توفير بطارية)، ووقت المسح بأعلى سرعة
+    final busy = _holes.isNotEmpty;
     _holes.removeWhere((h) => now - h.born > holeLife);
-    // مكشوف كله: ما في شي عم يتحرّك
-    if (_open == 1 && before == 1) return;
-    // اللمعان لحاله ١٥ رسمة بالثانية (توفير بطارية)، ووقت اللمس بأعلى سرعة
-    final busy = _open != before || _holes.isNotEmpty;
     if (!busy && now - _lastPaint < 1 / 15) return;
     _lastPaint = now;
     _frame.value++;
   }
 
   void _wipe(Offset at) {
-    if (_open > 0) return;
     if (_holes.isNotEmpty && (_holes.last.at - at).distance < 7) return;
     if (_holes.isEmpty) HapticFeedback.selectionClick();
     _holes.add(_Hole(at, _now));
     if (_holes.length > 80) _holes.removeAt(0);
   }
 
-  void _tap(Offset at) {
-    HapticFeedback.lightImpact();
-    setState(() {
-      _from = at;
-      _opening = !_opening;
-      _openUntil = _now + InkText.openFor(widget.text).inSeconds;
+  void _speak() {
+    setState(() => _spoken = true);
+    _hush?.cancel();
+    _hush = Timer(const Duration(seconds: 20), () {
+      if (mounted) setState(() => _spoken = false);
     });
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _hush?.cancel();
     _ticker.dispose();
     _frame.dispose();
     super.dispose();
@@ -124,14 +110,16 @@ class _InkTextState extends State<InkText> with SingleTickerProviderStateMixin, 
   @override
   Widget build(BuildContext context) {
     return Semantics(
-      label: 'رسالة بالحبر السري. اضغط لكشفها.',
-      button: true,
+      label: _spoken ? widget.text : 'رسالة بالحبر السري. فعّلها لسماعها.',
+      liveRegion: _spoken,
+      onTap: _speak,
       child: Listener(
-        // بلا ما نسرق السحب من القائمة: التمرير لفوق ولتحت بيضل شغّال
         onPointerMove: (e) => _wipe(e.localPosition),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTapUp: (d) => _tap(d.localPosition),
+          excludeFromSemantics: true,
+          // المسح لليمين واليسار إلنا (وبعدها فيه ينزل للسطر التاني)، والسحب لفوق ولتحت للقائمة
+          onHorizontalDragUpdate: (_) {},
           child: RepaintBoundary(
             child: CustomPaint(
               foregroundPainter: _InkPainter(
@@ -207,16 +195,12 @@ class _InkPainter extends CustomPainter {
     if (size.isEmpty) return;
     _layout(size);
     final tp = _tp!;
-    if (s._open >= 1) {
-      tp.paint(canvas, Offset.zero);
-      return;
-    }
     final area = (Offset.zero & size).inflate(6);
-    final hasMask = s._open > 0 || s._holes.isNotEmpty;
+    final hasMask = s._holes.isNotEmpty;
     if (hasMask) {
       // النص بس جوّا المكشوف
       canvas.saveLayer(area, Paint());
-      _mask(canvas, size, Paint());
+      _mask(canvas, Paint());
       canvas.saveLayer(area, Paint()..blendMode = BlendMode.srcIn);
       tp.paint(canvas, Offset.zero);
       canvas.restore();
@@ -226,23 +210,18 @@ class _InkPainter extends CustomPainter {
     if (hasMask) canvas.saveLayer(area, Paint());
     _dust(canvas);
     if (hasMask) {
-      _mask(canvas, size, Paint()..blendMode = BlendMode.dstOut);
+      _mask(canvas, Paint()..blendMode = BlendMode.dstOut);
       canvas.restore();
     }
   }
 
-  void _mask(Canvas canvas, Size size, Paint p) {
+  void _mask(Canvas canvas, Paint p) {
     p.maskFilter = const MaskFilter.blur(BlurStyle.normal, 5);
     for (final h in s._holes) {
       final age = (s._now - h.born) / _InkTextState.holeLife;
       final a = age < 0.6 ? 1.0 : (1 - (age - 0.6) / 0.4).clamp(0.0, 1.0);
       p.color = Color.fromRGBO(0, 0, 0, a);
       canvas.drawCircle(h.at, 21, p);
-    }
-    if (s._open > 0) {
-      final full = size.bottomRight(Offset.zero).distance + 30;
-      p.color = const Color(0xFF000000);
-      canvas.drawCircle(s._from, full * Curves.easeOut.transform(s._open), p);
     }
   }
 

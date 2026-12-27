@@ -61,8 +61,7 @@ void main() {
     }
     await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/ink_2.png'));
     await g.up();
-    await t.tap(find.byType(InkText).last);
-    await wait(12);
+    await wait(20); // رجع الغبار
     await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/ink_3.png'));
     await t.pumpWidget(const SizedBox());
   });

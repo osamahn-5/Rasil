@@ -51,6 +51,8 @@ object Groups {
     private const val MAX_MEMBERS = 256
     private const val MAX_NAME = 60
     private const val KEY_REQ_EVERY_MS = 10L * 60 * 1000
+    /** أنواع الرسائل الثنائية بتاعة المجموعات، جاهزة لـ SQL. */
+    private val pairKinds = Chat.GROUP_KINDS.joinToString(", ") { "'$it'" }
     private val nameRe = Regex("⟦([0-9a-f-]{36})⟧")
 
     fun isGroup(peer: String?) = peer != null && gidRe.matches(peer)
@@ -94,8 +96,13 @@ object Groups {
             out
         }
 
-    private fun isMember(d: SQLiteDatabase, g: String, peer: String): Boolean =
+    internal fun isMember(d: SQLiteDatabase, g: String, peer: String): Boolean =
         d.rawQuery("SELECT 1 FROM group_members WHERE gid = ? AND peer = ?", arrayOf(g, peer)).use { it.moveToFirst() }
+
+    /** للألعاب: الأعضاء (وأنا منهن)، والمجموعة شغّالة وأنا فيها، وآخر رقم وصلني. */
+    internal fun memberIds(d: SQLiteDatabase, g: String): List<String> = members(d, g)
+    internal fun isActive(d: SQLiteDatabase, g: String): Boolean = isGroup(g) && group(d, g)?.active == true && isMember(d, g, Chat.me(d))
+    internal fun lastOf(d: SQLiteDatabase, g: String): Long = group(d, g)?.last ?: 0L
 
     private fun roleOf(d: SQLiteDatabase, g: String, peer: String): Int? =
         d.rawQuery("SELECT role FROM group_members WHERE gid = ? AND peer = ?", arrayOf(g, peer)).use { c ->
@@ -400,12 +407,13 @@ object Groups {
     private fun left(d: SQLiteDatabase, g: String) {
         d.execSQL("UPDATE groups SET active = 0, dist = NULL WHERE gid = ?", arrayOf<Any>(g))
         d.delete("outbox", "peer = ?", arrayOf(g))
-        d.execSQL("DELETE FROM outbox WHERE kind IN ('gk', 'gkr') AND content LIKE ?", arrayOf<Any>("%\"g\":\"$g\"%"))
+        d.execSQL("DELETE FROM outbox WHERE kind IN ($pairKinds) AND content LIKE ?", arrayOf<Any>("%\"g\":\"$g\"%"))
         d.execSQL(
             "UPDATE messages SET status = ${Chat.FAILED} WHERE peer = ? AND dir = ${Chat.MINE} AND status = ${Chat.PENDING}",
             arrayOf<Any>(g),
         )
         d.delete("gpending", "gid = ?", arrayOf(g))
+        Mutakhaffi.left(d, g)
     }
 
     /** حذف المجموعة من عندي (بعد ما طلعت منها). */
@@ -425,6 +433,7 @@ object Groups {
             d.delete("gpending", "gid = ?", arrayOf(g))
             d.delete("gkreq", "gid = ?", arrayOf(g))
             d.delete("groups", "gid = ?", arrayOf(g))
+            Mutakhaffi.deleteGroup(d, g)
         }
         true
         }
@@ -453,6 +462,7 @@ object Groups {
                 "UPDATE messages SET status = ${Chat.FAILED} WHERE id = ? AND dir = ${Chat.MINE} AND status = ${Chat.PENDING}",
                 arrayOf<Any>(id),
             )
+            Mutakhaffi.failed(d, id)
             return null
         }
         val me = Chat.me(d)
@@ -510,7 +520,8 @@ object Groups {
             "group" to true,
             "body" to Chat.b64(out),
             // الاسم والحذف والتعديل ما بيصحّوا حدا (الحذف بيحدّث الإشعار لما يفتح)
-            "push" to (kind == "t" || kind == "m"),
+            // اللعبة: بس الدعوة والبداية والكشف
+            "push" to (kind == "t" || kind == "m" || kind == Mutakhaffi.KIND_PUSH),
         )
     }
 
@@ -545,7 +556,7 @@ object Groups {
         val d = Chat.db(ctx)
         val store = VaultStore(d)
         val peers = d.rawQuery(
-            "SELECT DISTINCT peer FROM outbox WHERE kind IN ('gk', 'gkr') AND content LIKE ? LIMIT 400",
+            "SELECT DISTINCT peer FROM outbox WHERE kind IN ($pairKinds) AND content LIKE ? LIMIT 400",
             arrayOf("%\"g\":\"$g\"%"),
         ).use { c ->
             val out = mutableListOf<String>()
@@ -607,7 +618,7 @@ object Groups {
         Chat.tx(d) {
             for (p in ids) {
                 d.execSQL(
-                    "DELETE FROM outbox WHERE peer = ? AND kind IN ('gk', 'gkr') AND content LIKE ?",
+                    "DELETE FROM outbox WHERE peer = ? AND kind IN ($pairKinds) AND content LIKE ?",
                     arrayOf<Any>(p, "%\"g\":\"$g\"%"),
                 )
                 val dist = group(d, g)?.dist ?: continue
@@ -638,6 +649,7 @@ object Groups {
         }
         d.delete("gkreq", "gid = ? AND peer = ?", arrayOf(g, from))
         val opened = retryPending(d, g, from, openPeer)
+        Mutakhaffi.tick(d, g)
         return mapOf("kind" to "gkey", "peer" to g, "opened" to opened)
     }
 
@@ -748,19 +760,15 @@ object Groups {
                 }
                 if (!pulled && grp.last > 0 && seq > grp.last + 1) {
                     // رسائلي أنا ما بترجعلي (السيرفر ما بيبعتلي رسالتي): إذا الناقص كله رسائلي، ما في فجوة
-                    val mine = d.rawQuery(
-                        "SELECT COUNT(*) FROM messages WHERE peer = ? AND dir = ${Chat.MINE} AND pos > ? AND pos < ?",
-                        arrayOf(g, grp.last.toString(), seq.toString()),
-                    ).use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
-                    if (mine < seq - grp.last - 1) {
+                    if (Mutakhaffi.mineBetween(d, g, grp.last, seq) < seq - grp.last - 1) {
                         d.setTransactionSuccessful()
                         return mapOf("kind" to "gap", "peer" to g, "last" to grp.last)
                     }
                 }
             }
             d.execSQL("UPDATE groups SET last = MAX(last, ?) WHERE gid = ?", arrayOf<Any>(seq, g))
-            val res = if (sysObj != null) {
-                event(d, g, seq, id, sysObj, me)
+            var res = if (sysObj != null) {
+                event(d, g, seq, id, sysObj, me).also { gamesLeft(d, g, seq, id, sysObj, me) }
             } else if (from != null && body != null && Chat.uuidRe.matches(from)) {
                 val active = group(d, g)?.active == true
                 if (from == me || !active) mapOf("kind" to "ignored", "peer" to g)
@@ -768,6 +776,8 @@ object Groups {
             } else {
                 mapOf("kind" to "ignored", "peer" to g)
             }
+            // جولة إلي لازمها كشف أو كلمة: انحطت بالدور، و«turn» بتخلّي فلاتر تبعت
+            if (Mutakhaffi.tick(d, g, ctx) && res["kind"] in setOf("ignored", "sys", "blocked")) res = res + ("kind" to "turn")
             d.setTransactionSuccessful()
             return res
         } finally {
@@ -886,7 +896,8 @@ object Groups {
                 if (!Chat.uuidRe.matches(target) || text.isEmpty()) return mapOf("kind" to "ignored", "peer" to g)
                 val since = System.currentTimeMillis() - Chat.EDIT_WINDOW_MS - Chat.EDIT_GRACE_MS
                 d.execSQL(
-                    "UPDATE messages SET body = ?, edited = 1 WHERE id = ? AND peer = ? AND sender = ? AND dir = ${Chat.IN} AND deleted = 0 AND media IS NULL AND ts >= ?",
+                    "UPDATE messages SET body = ?, edited = 1 WHERE id = ? AND peer = ? AND sender = ? AND dir = ${Chat.IN} AND deleted = 0 AND media IS NULL " +
+                        "AND fx NOT IN (${Chat.FX_GAME}, ${Chat.FX_MT}) AND ts >= ?",
                     arrayOf<Any>(text, target, g, from, since),
                 )
                 return mapOf("kind" to "edit", "peer" to g, "ids" to listOf(target))
@@ -905,9 +916,16 @@ object Groups {
                     arrayOf<Any>(target, g, from, since),
                 )
                 if (gone != null) Chat.dropMediaFile(gone)
+                // كانت لعبة متخفّي: أحداثها وأسرارها كمان
+                val out = d.rawQuery("SELECT 1 FROM messages WHERE id = ? AND peer = ? AND sender = ? AND deleted = 1", arrayOf(target, g, from))
+                    .use { it.moveToFirst() }
+                if (out) Mutakhaffi.drop(d, target)
                 Chat.recountUnread(d, g)
                 return mapOf("kind" to "delete", "peer" to g, "ids" to listOf(target))
             }
+            // ٧.٢ب: حدث بلعبة متخفّي
+            "g" -> return if (m.optString("g") == MtRules.NAME) Mutakhaffi.onEvent(d, g, seq, id, from, m, openPeer)
+            else mapOf("kind" to "ignored", "peer" to g)
             "gn" -> {
                 // اسم المجموعة: بس من مشرف
                 if (roleOf(d, g, from) != ROLE_ADMIN) return mapOf("kind" to "ignored", "peer" to g)
@@ -925,6 +943,16 @@ object Groups {
             }
         }
         return mapOf("kind" to "ignored", "peer" to g)
+    }
+
+    /** عضو تاني طلع أو انشال: ألعاب المجموعة لازم تعرف (بنفس الرقم عند الكل). */
+    private fun gamesLeft(d: SQLiteDatabase, g: String, seq: Long, id: String, s: JSONObject, me: String) {
+        val out = when (s.optString("op")) {
+            "leave" -> listOf(s.optString("by"))
+            "remove" -> s.optJSONArray("ids")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList()
+            else -> return
+        }
+        for (p in out.distinct()) if (p != me && Chat.uuidRe.matches(p)) Mutakhaffi.memberGone(d, g, seq, "$id:$p", p, s.optLong("at"))
     }
 
     /** حدث من السيرفر (إنشاء، إضافة، إزالة، خروج، مشرف، مكالمة). */

@@ -308,6 +308,11 @@ class GroupService with WidgetsBindingObserver {
         }
       case 'gcallend':
         GroupCallService.instance.onCallEnded(g, (r?['cid'] ?? '').toString());
+      case 'turn':
+        // المرحلة ٧.٢ب: حركة بمتخفّي. الخزنة ممكن جهّزت أحداث آلية (أدوار، كشف): منبعتها
+        final ids = r?['ids'];
+        if (ids is List) Messenger.instance.touch(ids.whereType<String>());
+        unawaited(Messenger.instance.pump());
       case 'pending':
         // ما عندي مفتاح المرسل لسا: الخزنة طلبته (رسالة ثنائية بالدور)
         unawaited(Messenger.instance.pump());

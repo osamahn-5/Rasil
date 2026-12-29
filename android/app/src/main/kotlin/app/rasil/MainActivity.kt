@@ -299,6 +299,9 @@ class MainActivity : FlutterActivity() {
     private var callActive = false
     private var callVideo = false
 
+    // المرحلة ٧.٤: مشغّل «مشاهدة معاً»
+    private var watch: WatchPlayer? = null
+
     private fun enterPip(): Boolean {
         if (Build.VERSION.SDK_INT < 26) return false
         return try {
@@ -391,6 +394,17 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val keep = android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        val w = WatchPlayer(
+            applicationContext,
+            flutterEngine.renderer,
+            worker,
+            // وقت المشاهدة: ممنوع لقطة الشاشة (متل VideoActivity)، وبعدها بيرجع إعداد المستخدم
+            { on -> applySecure(on || getSharedPreferences("ui", MODE_PRIVATE).getBoolean("secure", false)) },
+            { on -> if (on) window.addFlags(keep) else if (!callActive) window.clearFlags(keep) },
+        )
+        watch = w
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.rasil/watch").setMethodCallHandler(w)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "app.rasil/crypto")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -559,6 +573,25 @@ class MainActivity : FlutterActivity() {
                                 call.argument<String>("peer") ?: "",
                                 call.argument<String>("id") ?: "",
                                 call.argument<Int>("cell") ?: -1,
+                            )
+                            // المرحلة ٧.٢ب: متخفّي (بالمجموعات)
+                            "mtNew" -> Mutakhaffi.start(
+                                ctx,
+                                call.argument<String>("peer") ?: "",
+                                call.argument<List<Any?>>("cats")?.filterIsInstance<String>() ?: emptyList(),
+                                call.argument<Int>("laps") ?: 2,
+                                call.argument<Boolean>("hint") ?: true,
+                            )
+                            "mtAct" -> Mutakhaffi.act(
+                                ctx,
+                                call.argument<String>("peer") ?: "",
+                                call.argument<String>("id") ?: "",
+                                call.argument<String>("act") ?: "",
+                                call.argument<Int>("i") ?: -1,
+                                call.argument<String>("text") ?: "",
+                                call.argument<List<Any?>>("nums")?.mapNotNull { (it as? Number)?.toInt() } ?: emptyList(),
+                                call.argument<String>("p") ?: "",
+                                call.argument<Int>("k") ?: 0,
                             )
                             // الدفعة ١
                             "editMessage" -> Chat.editMessage(
@@ -797,6 +830,11 @@ class MainActivity : FlutterActivity() {
                     val c = Push.takePendingCall()
                     result.success(if (c == null) null else mapOf("call" to c, "action" to (action ?: "open")))
                 }
+                // المرحلة ٧.٣: دعوة سبورة أو مشاهدة وصلت بالخلفية (مرة وحدة)
+                "pendingLive" -> {
+                    val p = Push.takePendingLive(applicationContext)
+                    result.success(if (p == null) null else mapOf("live" to p.first, "age" to p.second))
+                }
                 // فتح التطبيق من إشعار: أي محادثة لازم تنفتح (مرة وحدة)
                 "initialPeer" -> {
                     result.success(pendingPeer)
@@ -913,6 +951,15 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
                     "pip" -> result.success(enterPip())
+                    // المرحلة ٧.٣: صورة السبورة (PNG من فلاتر) ← نفس تجهيز أي صورة من المعرض
+                    "prepPng" -> worker.execute {
+                        val out = try {
+                            Media.preparePng(ctx, call.argument<ByteArray>("png") ?: ByteArray(0))
+                        } catch (e: Throwable) {
+                            null
+                        }
+                        runOnUiThread { result.success(out) }
+                    }
                     "sha256" -> {
                         val data = call.argument<ByteArray>("data") ?: ByteArray(0)
                         result.success(java.security.MessageDigest.getInstance("SHA-256").digest(data))
@@ -1150,6 +1197,14 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                     // «منع لقطات الشاشة»: بيتطبّق فوراً وبينحفظ (بيرجع بكل فتحة)
+                    // مؤقت (الدور السري بمتخفّي): ما بيغيّر إعداد المستخدم
+                    "secureWindow" -> {
+                        applySecure(
+                            call.argument<Boolean>("on") == true ||
+                                getSharedPreferences("ui", MODE_PRIVATE).getBoolean("secure", false),
+                        )
+                        result.success(true)
+                    }
                     "setSecure" -> {
                         val on = call.argument<Boolean>("on") ?: false
                         getSharedPreferences("ui", MODE_PRIVATE).edit().putBoolean("secure", on).apply()
@@ -1180,6 +1235,8 @@ class MainActivity : FlutterActivity() {
         Push.onChanged = null
         Push.onCallSignal = null
         CallKeepService.stop(applicationContext)
+        watch?.close() // بيمسح النسخة المفكوكة كمان
+        watch = null
         pushChannel = null
         netCallback?.let { cb ->
             try {

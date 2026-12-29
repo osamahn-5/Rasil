@@ -130,6 +130,14 @@ class MediaService {
 
   // ───────────── الإرسال ─────────────
 
+  /// المرحلة ٧.٣: صورة السبورة (PNG): نفس طريق أي صورة من المعرض (ضغط، تشفير، رفع).
+  Future<bool> sendPng(String peer, Uint8List png) async {
+    final m = await _call<Map<Object?, Object?>>('prepPng', {'png': png});
+    if (m == null) return false;
+    await send(peer, PreparedMedia(m));
+    return true;
+  }
+
   Future<void> send(String peer, PreparedMedia p, {String caption = '', String? replyTo, bool walkie = false}) async {
     final r = await _call<Map<Object?, Object?>>('addMedia', {
       'peer': peer,

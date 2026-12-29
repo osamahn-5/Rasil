@@ -127,6 +127,18 @@ object Media {
         }
     }
 
+    /** المرحلة ٧.٣: صورة من فلاتر (السبورة). الملف المؤقت غير المشفّر بينمسح فوراً. */
+    fun preparePng(ctx: Context, png: ByteArray): Map<String, Any?> {
+        require(png.size in 1..(8 shl 20)) { "bad_image" }
+        val f = File(prepDir(ctx), UUID.randomUUID().toString() + ".png")
+        try {
+            f.writeBytes(png)
+            return prepareImage(ctx, Uri.fromFile(f))
+        } finally {
+            f.delete()
+        }
+    }
+
     /** صورة من المعرض أو الكاميرا ← JPEG مضغوط بملف مؤقت. */
     fun prepareImage(ctx: Context, uri: Uri): Map<String, Any?> {
         val cr = ctx.contentResolver

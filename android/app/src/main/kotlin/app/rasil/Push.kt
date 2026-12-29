@@ -223,6 +223,8 @@ object Push {
         val newFrom = LinkedHashSet<String>()
         val touched = LinkedHashSet<String>()
         val turns = LinkedHashMap<String, String>()
+        var played = false // حركة لعبة بلا إشعار: الشاشة لازم تتحدّث
+        val mtRounds = LinkedHashMap<String, String>() // مجموعة ← لعبة متخفّي فيها شي إلي
         var ack = listOf<String>()
         var rounds = 0
         val groupsToPull = LinkedHashSet<String>()
@@ -253,7 +255,10 @@ object Push {
                     // انحذفت أو انعدّلت: منحدّث إشعاره (بلا صوت)
                     "delete", "edit" -> touched.add(from)
                     // المرحلة ٧: لعب الطرف التاني
-                    "turn" -> turns[from] = res["text"] as? String ?: ""
+                    "turn" -> {
+                        played = true
+                        (res["text"] as? String)?.let { turns[from] = it }
+                    }
                     // مفتاح مجموعة وصل وفتح رسائل كانت ناطرة
                     "gkey" -> if (((res["opened"] as? Number)?.toInt() ?: 0) > 0) (res["peer"] as? String)?.let { newFrom.add(it) }
                 }
@@ -291,6 +296,10 @@ object Push {
                     when (res["kind"]) {
                         "text" -> newFrom.add(g)
                         "delete", "edit" -> touched.add(g)
+                        "turn" -> {
+                            played = true
+                            if (res["text"] != null) ((res["ids"] as? List<*>)?.firstOrNull() as? String)?.let { mtRounds[g] = it }
+                        }
                         "joined" -> simple(ctx, g, "رَسيل", "أُضفتَ إلى مجموعة «${Chat.titleOf(ctx, g)}».")
                         "gcall" -> {
                             val at = (res["at"] as? Number)?.toLong() ?: 0L
@@ -354,7 +363,14 @@ object Push {
             }
         }
 
-        if (newFrom.isEmpty() && touched.isEmpty() && turns.isEmpty()) return
+        // متخفّي: النص حسب آخر حالة (ممكن دوري مرق بنفس السحبة)
+        for ((g, game) in mtRounds) {
+            try {
+                Mutakhaffi.notice(ctx, g, game)?.let { turns[g] = it }
+            } catch (_: Exception) {
+            }
+        }
+        if (newFrom.isEmpty() && touched.isEmpty() && turns.isEmpty() && !played) return
         onChanged?.invoke()
         if (!visible) {
             // رسالة جديدة منه كمان: إشعارها بيكفي
@@ -368,6 +384,7 @@ object Push {
 
     private const val CALL_CHANNEL = "calls"
     private const val CALL_NOTIFY_ID = 7_000_001
+    private const val LIVE_NOTIFY_ID = 7_000_003
     private const val RING_MS = 45_000L
 
     /** إشارة مكالمة وصلت بالخلفية وفلاتر شغّالة (مثلاً المتصل لغى): منوصّلها إلها. */
@@ -382,6 +399,39 @@ object Push {
         val p = pendingCall ?: return null
         pendingCall = null
         return if (System.currentTimeMillis() - p.second < RING_MS) p.first else null
+    }
+
+    /** المرحلة ٧.٣: آخر دعوة سبورة أو مشاهدة وصلت بالخلفية (فلاتر بتاخدها لما تفتح). */
+    @Volatile
+    private var pendingLive: Pair<String, Long>? = null
+
+    /** الدعوة وعمرها بالميلي ثانية، أو null إذا خلصت. */
+    fun takePendingLive(ctx: Context): Pair<String, Long>? {
+        val p = pendingLive ?: return null
+        pendingLive = null
+        try {
+            ctx.getSystemService(NotificationManager::class.java)?.cancel(LIVE_NOTIFY_ID)
+        } catch (_: Exception) {
+        }
+        val age = System.currentTimeMillis() - p.second
+        return if (age in 0 until RING_MS) p.first to age else null
+    }
+
+    /** دعوة: إشعار عادي (بلا رنين ولا شاشة كاملة)، وبيختفي لحاله مع نهاية الدعوة. */
+    private fun showLive(ctx: Context, from: String, sig: JSONObject) {
+        if (sig.optString("op") != "inv") return
+        val what = when (sig.optString("kind")) {
+            "board" -> "دعوة إلى السبورة المشتركة"
+            "watch" -> "دعوة إلى المشاهدة معاً"
+            else -> return
+        }
+        pendingLive = JSONObject().put("from", from).put("sig", sig).toString() to System.currentTimeMillis()
+        val name = try {
+            Chat.titleOf(ctx, from)
+        } catch (_: Exception) {
+            "رَسيل"
+        }
+        simple(ctx, from, name, what, LIVE_NOTIFY_ID, RING_MS)
     }
 
     private fun createCallChannel(ctx: Context) {
@@ -451,6 +501,10 @@ object Push {
                 } catch (_: Exception) {
                 }
             }
+            return
+        }
+        if (sig.optString("k") == "live") {
+            showLive(ctx, from, sig)
             return
         }
         if (sig.optString("k") != "offer") return
@@ -560,7 +614,7 @@ object Push {
     }
 
     /** الدفعة ٦: إشعار بسيط لمحادثة (مكالمة جماعية بلّشت، انضفت لمجموعة). */
-    private fun simple(ctx: Context, peer: String, title: String, text: String) {
+    private fun simple(ctx: Context, peer: String, title: String, text: String, notifyId: Int = peer.hashCode(), timeout: Long = 0) {
         if (visible) return
         if (Build.VERSION.SDK_INT >= 33 &&
             ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -597,9 +651,10 @@ object Push {
             .setPublicVersion(public)
             .setWhen(System.currentTimeMillis())
             .setShowWhen(true)
+            .apply { if (timeout > 0 && Build.VERSION.SDK_INT >= 26) setTimeoutAfter(timeout) }
             .build()
         try {
-            ctx.getSystemService(NotificationManager::class.java)?.notify(peer.hashCode(), n)
+            ctx.getSystemService(NotificationManager::class.java)?.notify(notifyId, n)
         } catch (_: SecurityException) {
         }
     }

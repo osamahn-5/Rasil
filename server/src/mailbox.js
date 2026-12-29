@@ -439,7 +439,7 @@ export class Mailbox extends DurableObject {
 
     if (msg.t === 'call') {
       const r = await this.#callOut(me, msg);
-      if (!r.ok) ws.send(JSON.stringify({ t: 'call_err', to: msg.to, error: r.error }));
+      if (!r.ok) ws.send(JSON.stringify({ t: 'call_err', to: msg.to, error: r.error, ...(msg.live === true ? { live: true } : {}) }));
       return;
     }
 
@@ -670,7 +670,12 @@ export class Mailbox extends DurableObject {
     }
     try {
       const box = this.env.MAILBOX.get(this.env.MAILBOX.idFromName(to));
-      return await box.callIn(me, { body: msg.body, ring: msg.ring === true, end: msg.end === true });
+      return await box.callIn(me, {
+        body: msg.body,
+        ring: msg.ring === true,
+        end: msg.end === true,
+        live: msg.live === true,
+      });
     } catch {
       return { ok: false, error: 'retry' };
     }
@@ -693,13 +698,25 @@ export class Mailbox extends DurableObject {
     if (f.ring || f.end) {
       // مش متصل: منحفظ الرنّة (أو إنهاءها، ليوقف الرنين عنده) ومنصحّيه
       // (بدون حد الدقيقة تبع الرسائل)
-      this.#setMeta('ring', JSON.stringify({ from, body: f.body, at: Date.now() }));
+      // دعوة سبورة/مشاهدة (live) ما بتدعس على مكالمة ناطرة
+      if (f.live && this.#callWaiting()) return { ok: true };
+      this.#setMeta('ring', JSON.stringify({ from, body: f.body, at: Date.now(), ...(f.live ? { live: 1 } : {}) }));
       const token = this.#getMeta('push_token');
       if (token && this.env.FCM_SERVICE_ACCOUNT) {
         this.ctx.waitUntil(sendCallWake(this.env, token));
       }
     }
     return { ok: true };
+  }
+
+  /** في مكالمة (مش دعوة) لسا ناطرة؟ */
+  #callWaiting() {
+    try {
+      const r = JSON.parse(this.#getMeta('ring') || 'null');
+      return !!r && !r.live && Date.now() - r.at < RING_MS;
+    } catch {
+      return false;
+    }
   }
 
   /** الرنّة المحفوظة (إذا لسا جديدة). بتنمسح أول ما تنقرا. */

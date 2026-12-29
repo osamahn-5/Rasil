@@ -7,6 +7,7 @@ import 'chat_store.dart';
 import 'calls.dart';
 import 'connection.dart';
 import 'groups.dart';
+import 'live_link.dart';
 import 'media_service.dart';
 import 'push.dart';
 
@@ -84,6 +85,7 @@ class Messenger with WidgetsBindingObserver {
   Future<void> _chain = Future.value();
 
   bool _pumping = false;
+  bool _pumpAgain = false;
   Timer? _pumpTimer;
   String? _waitingId;
   Completer<String>? _waiting;
@@ -166,6 +168,8 @@ class Messenger with WidgetsBindingObserver {
   void refresh() {
     _changed();
     RasilConnection.instance.wake();
+    // الخزنة ممكن تكون جهّزت شي بالخلفية (أدوار أو كشف متخفّي). فاضية = ولا طلب للسيرفر
+    unawaited(pump());
     final p = _seenPeer;
     if (p != null) markRead(p);
   }
@@ -199,6 +203,26 @@ class Messenger with WidgetsBindingObserver {
   /// لعبت بخانة (الخزنة بتتأكد إنو دوري والخانة فاضية).
   Future<bool> gamePlay(String peer, String id, int cell) async {
     final ok = await ChatStore.gamePlay(peer, id, cell);
+    if (ok) {
+      touch([id]);
+      _changed();
+      unawaited(pump());
+    }
+    return ok;
+  }
+
+  /// المرحلة ٧.٢ب: لعبة متخفّي جديدة (بيرجّع رقمها).
+  Future<String?> mtNew(String peer, {required List<String> cats, required int laps, required bool hint}) async {
+    final id = await ChatStore.mtNew(peer, cats: cats, laps: laps, hint: hint);
+    _changed();
+    unawaited(pump());
+    return id;
+  }
+
+  /// حركة بلعبة متخفّي (الخزنة بتتأكد إنها مسموحة).
+  Future<bool> mtAct(String peer, String id, String act,
+      {int? i, String? text, List<int>? nums, String? p, int? k}) async {
+    final ok = await ChatStore.mtAct(peer, id, act, i: i, text: text, nums: nums, p: p, k: k);
     if (ok) {
       touch([id]);
       _changed();
@@ -253,9 +277,11 @@ class Messenger with WidgetsBindingObserver {
   }
 
   Future<void> setBlocked(String peer, bool blocked) async {
+    if (blocked) LiveLink.dropPeer(peer);
     await ChatStore.setBlocked(peer, blocked);
     peersChanged();
     _changed();
+    unawaited(pump()); // متخفّي: ممكن انحط خروج من جولة بالدور
   }
 
   Future<void> ignore(String peer) async {
@@ -490,13 +516,19 @@ class Messenger with WidgetsBindingObserver {
 
   /// بيبعت كل يلي ناطر، وحدة ورا التانية.
   Future<void> pump() async {
-    if (_pumping) return;
+    if (_pumping) {
+      _pumpAgain = true;
+      return;
+    }
     _pumping = true;
     _pumpTimer?.cancel();
     var retryLater = false;
     try {
       while (RasilConnection.instance.isOnline) {
+        _pumpAgain = false;
         final row = await ChatStore.nextOutgoing();
+        // انطلبنا ونحنا عم نسأل: ممكن انضاف شي بعد الجواب، منسأل كمان مرة (محلياً)
+        if (row == null && _pumpAgain) continue;
         if (row == null) break;
         final id = row['id'] as String;
         final peer = row['peer'] as String;
@@ -600,7 +632,7 @@ class Messenger with WidgetsBindingObserver {
       case 'call_err':
         {
           final to = f['to'];
-          if (to is String) CallService.instance.onError(to, (f['error'] ?? '').toString());
+          if (to is String) CallService.instance.onError(to, (f['error'] ?? '').toString(), live: f['live'] == true);
         }
       case 'peers_ok':
         if (_peersSentGen == _peersGen) ChatStore.peersSynced().catchError((_) {});
@@ -688,7 +720,12 @@ class Messenger with WidgetsBindingObserver {
         }
         _changed();
         _schedulePump(_receiptDelay);
-      case 'turn': // المرحلة ٧.٢: لعب الطرف التاني
+      case 'turn': // المرحلة ٧.٢: لعب الطرف التاني، أو وصل دور بمتخفّي
+        final ids = r?['ids'];
+        if (ids is List) touch(ids.whereType<String>());
+        _changed();
+        // صاحب جولة متخفّي: الخزنة بتجهّز ردود لحالها وقت الاستلام
+        unawaited(pump());
       case 'edit':
       case 'delete':
       case 'receipt':
@@ -700,8 +737,9 @@ class Messenger with WidgetsBindingObserver {
       case 'retry':
         pump();
       case 'gkey':
-        // الدفعة ٦: مفتاح مرسل بمجموعة وصل (ورسائله الناطرة انفتحت)
+        // الدفعة ٦: مفتاح مرسل بمجموعة وصل (ورسائله الناطرة انفتحت، وممكن بينها حركات لعبة)
         _changed();
+        unawaited(pump());
       case 'bad':
         _repair(from);
     }

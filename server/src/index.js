@@ -24,7 +24,7 @@ import { keysBundle, keysStatus, keysUpload } from './keys.js';
 import { openSocket } from './socket.js';
 import { cleanup, ipAllowed, registerStart, registerVerify, setupWebhook, telegramWebhook } from './register.js';
 
-const VERSION = '0.12.2';
+const VERSION = '0.12.3';
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {

@@ -281,12 +281,18 @@ export class GroupBox extends DurableObject {
     });
     // بيضل «طالع» لحتى يسحب حدث خروجه (أو ٣٠ يوم)، وبعدها بينمسح
     this.sql.exec('UPDATE members SET role = ?, until = ?, wake = 0 WHERE id = ?', ROLE_GONE, seq, id);
-    this.sql.exec('DELETE FROM call WHERE id = ?', id);
+    const wasInCall = this.sql.exec('DELETE FROM call WHERE id = ?', id).rowsWritten > 0;
     const left = this.#count();
     if (left === 0) {
       // آخر واحد طلع: المجموعة بتنمسح كلها
       await this.ctx.storage.deleteAll();
       return { ok: true, seq, empty: true };
+    }
+    // كان بالمكالمة: الباقيين لازم يسكّروا الخط معه فوراً (ما منعتمد على موبايله
+    // ليطلع لحاله، وإلا المطرود بيضل يسمع المكالمة إذا تطبيقه معدّل)
+    if (wasInCall) {
+      this.#callTell({ op: 'left', id });
+      this.#maybeEndCall();
     }
     // آخر مشرف طلع: أقدم عضو بيصير مشرف (متل واتساب)
     if (wasAdmin && this.sql.exec('SELECT COUNT(*) AS n FROM members WHERE role = ?', ROLE_ADMIN).one().n === 0) {
